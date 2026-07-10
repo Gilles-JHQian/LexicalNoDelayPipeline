@@ -1,0 +1,354 @@
+"""Event-table + design construction for the rERP overlap-deconvolution fit.
+
+Builds, from a continuous ``Raw``'s hierarchical annotations
+(``Phase/Condition/Lexicality/token/Accuracy``), a per-trial table of anchor
+sample indices (Stim onset / UP / Offset / Response), applies the same trial
+selection as the decoding/decomposition pipelines (``remove_response_error`` /
+``drop_bad_trials`` conventions), and assembles the MNE ``events`` array +
+``event_id`` + a per-event-row ``covariates`` frame in the contrast-coded form
+consumed by :func:`mne.stats.linear_regression_raw`:
+
+  * event_id kernels ``{Stim, UP, Offset, Resp[, Resp_err]}`` = mean anchor responses;
+  * covariate ``up_lex``  (Nonword +0.5 / Word -0.5, UP rows only)  -> TARGET 1
+    = the UP-locked Nonword-Word lexical kernel;
+  * covariate ``off_lex`` (same contrast, Offset rows only)          -> TARGET 2
+    = the offset-locked lexical kernel;
+  * nuisance covariates ``up_logfreq`` (centered Zipf, UP rows) and ``stim_dur``
+    (centered duration, Stim rows).
+
+Also builds the time-expanded (Toeplitz/FIR) design matrix and a per-subject x
+task VIF / estimability report used as the go/no-go gate BEFORE fitting -- the
+UP and Offset FIR blocks are only separable when the UP->offset gap varies
+enough across trials (early group), so this must be checked, not assumed.
+
+Dataset-specific vocabulary (condition tags, accuracy tags) is passed in by the
+caller; the parsing of the hierarchical description reuses the same 5-field
+grammar as ``lexical_pipeline.preprocess.epoching.pick_event_name``.
+"""
+import logging
+
+import numpy as np
+import pandas as pd
+from scipy import sparse
+
+logger = logging.getLogger(__name__)
+
+# Per-anchor FIR windows (seconds), keyed by event_id name AND covariate name so
+# they can be handed straight to linear_regression_raw(tmin=..., tmax=...) dicts.
+DEFAULT_WINDOWS = {
+    "Stim": (-0.2, 0.6),
+    "UP": (-0.3, 0.8),
+    "Offset": (-0.3, 0.9),
+    "Resp": (-0.5, 0.5),
+    "Resp_err": (-0.5, 0.5),
+    "up_lex": (-0.3, 0.8),
+    "off_lex": (-0.3, 0.9),
+    "up_logfreq": (-0.3, 0.8),
+    "stim_dur": (-0.2, 0.6),
+}
+
+# Integer codes for the anchor event types.
+EVENT_CODES = {"Stim": 1, "UP": 2, "Offset": 3, "Resp": 4, "Resp_err": 5}
+
+
+def _parse_desc(desc):
+    """'Phase/Condition/Lexicality/token/Accuracy' -> dict (missing -> '')."""
+    p = desc.split("/")
+    return {
+        "phase": p[0] if len(p) > 0 else "",
+        "condition": p[1] if len(p) > 1 else "",
+        "lexicality": p[2] if len(p) > 2 else "",
+        "token": p[3] if len(p) > 3 else "",
+        "accuracy": p[4] if len(p) > 4 else "",
+    }
+
+
+def build_trial_table(raw, up_offsets, stim_phase="Auditory_stim",
+                      cue_phase="Cue", resp_phase="Resp"):
+    """Group a Raw's annotations into trials and compute anchor sample indices.
+
+    Walks the onset-sorted annotations assuming the per-trial order
+    ``Cue -> <stim_phase> -> Resp``. For each trial records the sample indices
+    (at ``raw`` sfreq) of the Cue, Stim onset, UP (=Stim + up_offsets[token]),
+    Offset (=Stim + stimulus duration) and Response anchors.
+
+    Parameters
+    ----------
+    raw : mne.io.Raw
+    up_offsets : dict[str, float]
+        token -> UP offset in seconds from stimulus onset (``load_up_offsets``).
+    stim_phase, cue_phase, resp_phase : str
+        Phase tags (this dataset: Auditory_stim / Cue / Resp).
+
+    Returns
+    -------
+    pandas.DataFrame
+        One row per trial with columns: condition, lexicality, token, accuracy,
+        cue_samp, stim_samp, up_samp, offset_samp, resp_samp, duration.
+        ``up_samp``/``resp_samp`` are NaN when unavailable.
+    """
+    sf = raw.info["sfreq"]
+    ann = sorted(
+        ({"onset": a["onset"], "dur": a["duration"], "desc": a["description"]}
+         for a in raw.annotations),
+        key=lambda a: a["onset"],
+    )
+    rows = []
+    cur = None
+    last_cue_samp = None
+    for a in ann:
+        meta = _parse_desc(a["desc"])
+        ph = meta["phase"]
+        if ph == cue_phase:
+            last_cue_samp = int(round(a["onset"] * sf))
+        elif ph == stim_phase:
+            # close any dangling trial without a Resp
+            if cur is not None:
+                rows.append(cur)
+            stim_samp = int(round(a["onset"] * sf))
+            offset_samp = int(round((a["onset"] + a["dur"]) * sf))
+            tok = meta["token"]
+            up_off = up_offsets.get(tok)
+            up_samp = (stim_samp + int(round(up_off * sf))
+                       if up_off is not None else np.nan)
+            cur = {
+                "condition": meta["condition"],
+                "lexicality": meta["lexicality"],
+                "token": tok,
+                "accuracy": meta["accuracy"],
+                "cue_samp": last_cue_samp,
+                "stim_samp": stim_samp,
+                "up_samp": up_samp,
+                "offset_samp": offset_samp,
+                "resp_samp": np.nan,
+                "duration": a["dur"],
+            }
+        elif ph == resp_phase and cur is not None:
+            cur["resp_samp"] = int(round(a["onset"] * sf))
+            rows.append(cur)
+            cur = None
+    if cur is not None:
+        rows.append(cur)
+
+    tt = pd.DataFrame(rows)
+    n_missing_up = int(tt["up_samp"].isna().sum()) if len(tt) else 0
+    if n_missing_up:
+        logger.warning("build_trial_table: %d trials missing UP offset "
+                       "(tokens not in up_offsets)", n_missing_up)
+    logger.info("build_trial_table: %d trials", len(tt))
+    return tt
+
+
+def filter_trials(tt, condition, keep_response_errors,
+                  noisy_tag="NOISY_BSL", correct_tag="CORRECT"):
+    """Select a task's trials, mirroring ``remove_response_error``.
+
+    Always drops ``NOISY_BSL`` trials. ``keep_response_errors`` controls whether
+    response-error trials are kept (True for Decision -- the pre-response UP/Offset
+    kernels are unaffected by a later button error -- False for Repeat/Passive).
+    A ``resp_correct`` bool column is added so the Response anchor can be split
+    into correct / error kernels.
+
+    Parameters
+    ----------
+    tt : DataFrame from :func:`build_trial_table`.
+    condition : str   raw condition tag to keep (e.g. 'Yes_No').
+    keep_response_errors : bool
+    """
+    df = tt[tt["condition"] == condition].copy()
+    n0 = len(df)
+    df = df[~df["accuracy"].str.contains(noisy_tag, na=False)]
+    df["resp_correct"] = df["accuracy"].str.contains(correct_tag, na=False)
+    if not keep_response_errors:
+        df = df[df["resp_correct"]]
+    # UP anchor is required for the target kernels; drop trials without it.
+    df = df[df["up_samp"].notna()]
+    logger.info("filter_trials[%s]: %d -> %d trials (keep_response_errors=%s)",
+                condition, n0, len(df), keep_response_errors)
+    return df.reset_index(drop=True)
+
+
+def good_baseline_onsets(tt, noisy_tag="NOISY_BSL"):
+    """Cue onset samples of non-``NOISY_BSL`` trials (for baseline normalization)."""
+    good = tt[~tt["accuracy"].str.contains(noisy_tag, na=False)]
+    return good["cue_samp"].dropna().astype(int).to_numpy()
+
+
+def assemble_rerp_events(df, log_freq_map=None, include_resp=True,
+                         split_resp=False, nonword_sign=+0.5):
+    """Build (events, event_id, covariates) for ``linear_regression_raw``.
+
+    One event row per (trial, anchor). Lexicality is contrast-coded on the UP and
+    Offset covariate columns only (``up_lex``/``off_lex``); nuisance covariates
+    ``up_logfreq`` (centered log-frequency on UP rows) and ``stim_dur`` (centered
+    duration on Stim rows). Rows are sorted by sample.
+
+    Parameters
+    ----------
+    df : DataFrame from :func:`filter_trials` (needs ``resp_correct``).
+    log_freq_map : dict[str, float] | None
+        token -> log/Zipf frequency (words). Missing/NaN -> treated as no
+        frequency modulation (0 after centering).
+    include_resp : bool          include a Response anchor.
+    split_resp : bool            split Response into Resp (correct) / Resp_err.
+    nonword_sign : float
+        Contrast value for Nonword (Word = -nonword_sign). Default +0.5 so a
+        covariate coefficient reads as the Nonword-Word effect.
+
+    Returns
+    -------
+    events : np.ndarray (n_events, 3) int
+    event_id : dict[str, int]
+    covariates : pandas.DataFrame (n_events rows; up_lex, off_lex, up_logfreq, stim_dur)
+    """
+    log_freq_map = log_freq_map or {}
+    # Centered nuisance covariates.
+    dur_c = df["duration"].to_numpy(float)
+    dur_c = dur_c - np.nanmean(dur_c)
+    lf = np.array([log_freq_map.get(t, np.nan) for t in df["token"]], float)
+    lf_words = lf[np.isfinite(lf)]
+    lf_mean = lf_words.mean() if lf_words.size else 0.0
+    lf_c = np.where(np.isfinite(lf), lf - lf_mean, 0.0)
+
+    def lex_val(lex):
+        return nonword_sign if lex == "Nonword" else -nonword_sign
+
+    recs = []  # (samp, code, up_lex, off_lex, up_logfreq, stim_dur)
+    for i, r in df.reset_index(drop=True).iterrows():
+        lv = lex_val(r["lexicality"])
+        recs.append((int(r["stim_samp"]), EVENT_CODES["Stim"],
+                     0.0, 0.0, 0.0, dur_c[i]))
+        recs.append((int(r["up_samp"]), EVENT_CODES["UP"],
+                     lv, 0.0, lf_c[i], 0.0))
+        recs.append((int(r["offset_samp"]), EVENT_CODES["Offset"],
+                     0.0, lv, 0.0, 0.0))
+        if include_resp and np.isfinite(r["resp_samp"]):
+            if split_resp and not r["resp_correct"]:
+                code = EVENT_CODES["Resp_err"]
+            else:
+                code = EVENT_CODES["Resp"]
+            recs.append((int(r["resp_samp"]), code, 0.0, 0.0, 0.0, 0.0))
+
+    arr = np.array(recs, dtype=float)
+    order = np.argsort(arr[:, 0], kind="stable")
+    arr = arr[order]
+    events = np.column_stack([
+        arr[:, 0].astype(int),
+        np.zeros(len(arr), int),
+        arr[:, 1].astype(int),
+    ])
+    present = set(events[:, 2])
+    event_id = {name: code for name, code in EVENT_CODES.items()
+                if code in present}
+    covariates = pd.DataFrame({
+        "up_lex": arr[:, 2],
+        "off_lex": arr[:, 3],
+        "up_logfreq": arr[:, 4],
+        "stim_dur": arr[:, 5],
+    })
+    return events, event_id, covariates
+
+
+# ---------------------------------------------------------------------------
+# Time-expanded design matrix + VIF / estimability gate
+# ---------------------------------------------------------------------------
+
+def _predictor_impulses(events, event_id, covariates):
+    """Yield (name, samples, values) for each event_id kernel and covariate.
+
+    Matches linear_regression_raw's convention: event_id kernels place a unit
+    impulse at every matching event sample; a covariate places its (nonzero)
+    value at the sample of the event row it belongs to.
+    """
+    for name, code in event_id.items():
+        m = events[:, 2] == code
+        yield name, events[m, 0], np.ones(int(m.sum()))
+    for col in covariates.columns:
+        v = covariates[col].to_numpy(float)
+        m = v != 0.0
+        yield col, events[m, 0], v[m]
+
+
+def build_design_matrix(events, event_id, covariates, windows, sfreq, n_times):
+    """Sparse time-expanded (FIR) design matrix, one block per predictor.
+
+    Returns
+    -------
+    X : scipy.sparse.csr_matrix, shape (n_times, total_cols)
+    col_slices : dict[str, slice]   predictor name -> its column block
+    """
+    rows_i, cols_i, data_i = [], [], []
+    col_slices = {}
+    base = 0
+    for name, samps, vals in _predictor_impulses(events, event_id, covariates):
+        t0, t1 = windows[name]
+        l0 = int(round(t0 * sfreq))
+        l1 = int(round(t1 * sfreq))
+        L = l1 - l0 + 1
+        col_slices[name] = slice(base, base + L)
+        lags = np.arange(l0, l1 + 1)
+        for s, v in zip(samps, vals):
+            tt = s + lags
+            ok = (tt >= 0) & (tt < n_times)
+            rows_i.append(tt[ok])
+            cols_i.append(base + (lags[ok] - l0))
+            data_i.append(np.full(int(ok.sum()), v))
+        base += L
+    X = sparse.csr_matrix(
+        (np.concatenate(data_i), (np.concatenate(rows_i), np.concatenate(cols_i))),
+        shape=(n_times, base),
+    )
+    return X, col_slices
+
+
+def design_vif_report(X, col_slices, targets=("up_lex", "off_lex"),
+                      vif_threshold=20.0, cond_threshold=1e3):
+    """Per-predictor max VIF, condition number, and go/no-go on the target blocks.
+
+    VIF_j = diag(pinv(corr(X)))_j. A near-singular design drives VIF up. Note two
+    distinct failure modes, so ``go`` guards BOTH: (1) the target contrast
+    (up_lex/off_lex) becomes non-estimable -> its VIF exceeds ``vif_threshold``;
+    (2) two *other* anchors coincide (e.g. Passive's placeholder Resp == Offset)
+    -> the whole design's condition number explodes past ``cond_threshold`` even
+    while the target VIF stays low. Empirically (D0028, all runs) the target
+    contrast is well-identified (VIF ~1.1-1.4) even late-only, because up_lex/
+    off_lex are lexicality-contrast-weighted and separable regardless of the raw
+    UP->offset gap; the gate mainly catches coincident-anchor mistakes.
+    """
+    XtX = np.asarray((X.T @ X).todense(), dtype=float)
+    d = np.sqrt(np.diag(XtX))
+    nz = d > 0
+    report = {"n_cols": int(XtX.shape[0]), "n_zero_cols": int((~nz).sum())}
+
+    # Correlation matrix on non-degenerate columns; VIF = diag(pinv(R)).
+    Xtx = XtX[np.ix_(nz, nz)]
+    dd = np.sqrt(np.diag(Xtx))
+    R = Xtx / np.outer(dd, dd)
+    vif_full = np.full(XtX.shape[0], np.nan)
+    try:
+        vif_full[nz] = np.diag(np.linalg.pinv(R, rcond=1e-12))
+    except np.linalg.LinAlgError:
+        vif_full[nz] = np.inf
+
+    per_pred = {}
+    for name, sl in col_slices.items():
+        block = vif_full[sl]
+        finite = block[np.isfinite(block)]
+        per_pred[name] = float(finite.max()) if finite.size else np.nan
+    report["max_vif_per_predictor"] = per_pred
+
+    eig = np.linalg.eigvalsh(R)
+    pos = eig[eig > 0]
+    report["condition_number"] = float(pos.max() / pos.min()) if pos.size else np.inf
+
+    target_vif = [per_pred.get(t, np.inf) for t in targets]
+    report["target_max_vif"] = float(np.nanmax(target_vif)) if target_vif else np.inf
+    report["targets"] = list(targets)
+    report["vif_threshold"] = vif_threshold
+    report["cond_threshold"] = cond_threshold
+    report["go"] = bool(
+        np.isfinite(report["target_max_vif"])
+        and report["target_max_vif"] < vif_threshold
+        and report["condition_number"] < cond_threshold
+    )
+    return report
