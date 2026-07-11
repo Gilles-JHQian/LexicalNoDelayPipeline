@@ -232,8 +232,22 @@ def assemble_rerp_events(df, log_freq_map=None, include_resp=True,
     arr = np.array(recs, dtype=float)
     order = np.argsort(arr[:, 0], kind="stable")
     arr = arr[order]
+    # linear_regression_raw requires strictly unique event samples. Two anchors
+    # (across trials, or a coincident within-trial pair) can round to the same
+    # 128 Hz sample; nudge collisions forward by 1 sample (~8 ms, negligible) so
+    # the sample column is strictly increasing.
+    samp = arr[:, 0].astype(int)
+    n_nudge = 0
+    for i in range(1, len(samp)):
+        if samp[i] <= samp[i - 1]:
+            samp[i] = samp[i - 1] + 1
+            n_nudge += 1
+    if n_nudge:
+        logger.info("assemble_rerp_events: nudged %d colliding event samples "
+                    "to keep them unique", n_nudge)
+    arr[:, 0] = samp
     events = np.column_stack([
-        arr[:, 0].astype(int),
+        samp,
         np.zeros(len(arr), int),
         arr[:, 1].astype(int),
     ])
