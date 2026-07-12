@@ -65,6 +65,11 @@ def cluster_vs_null(obs, null, times, p_thresh=0.05, cluster_alpha=0.05):
     sd[sd == 0] = np.inf
     z_obs = (obs - mu) / sd
 
+    # Per-lag uncorrected two-sided permutation p (matches the lab's per-channel
+    # x time ``pvals``): fraction of permutations at least as extreme.
+    absdev_obs = np.abs(obs - mu)
+    pvals = (np.abs(null - mu[None]) >= absdev_obs[None]).mean(0)
+
     # Per-channel null distribution of max cluster mass (each perm standardized
     # against the same null moments).
     null_max = np.zeros((n_perm, n_ch))
@@ -88,4 +93,5 @@ def cluster_vs_null(obs, null, times, p_thresh=0.05, cluster_alpha=0.05):
     sig_ch = mask.any(1)
     logger.info("cluster_vs_null: %d/%d channels significant (perm=%d)",
                 int(sig_ch.sum()), n_ch, n_perm)
-    return {"mask": mask, "cluster_p": cluster_p, "sig_ch": sig_ch, "z": z_obs}
+    return {"mask": mask, "pvals": pvals, "cluster_p": cluster_p,
+            "sig_ch": sig_ch, "z": z_obs}
