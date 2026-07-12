@@ -99,52 +99,73 @@ def load_continuous_hg(
         )
 
     derivatives = "bipolar" if ref == "bipolar" else "clean"
-    raw = raw_from_layout(
-        bids_layout.derivatives["derivatives/" + derivatives],
-        subject=subject,
-        extension=".edf",
-        desc=derivatives,
-        **kwargs,
-    )
-    raw.drop_channels(raw.info["bads"])
-    raw.load_data()
-    if drop_trigger and "Trigger" in raw.ch_names:
-        raw.drop_channels(["Trigger"])
+    dlayout = bids_layout.derivatives["derivatives/" + derivatives]
 
-    ch_type = raw.get_channel_types(only_data_chs=True)[0]
-    logger.info("Reference scheme: %s (ch_type=%s)", ref, ch_type)
-    if ref == "car":
-        raw = raw.set_eeg_reference(ref_channels="average", ch_type=ch_type)
-        raw.rename_channels(lambda x: f"{subject}_{x}")
-    elif ref == "wm":
-        raw = set_white_matter_reference(raw)
-    elif ref == "lap":
-        raw = set_laplacian_reference(raw)
-    elif ref == "bipolar":
-        pass
+    def _extract_run(raw):
+        """One run: drop -> reference -> pre-gamma resample -> HG envelope -> resample."""
+        raw.drop_channels(raw.info["bads"])
+        raw.load_data()
+        if drop_trigger and "Trigger" in raw.ch_names:
+            raw.drop_channels(["Trigger"])
+        ch_type = raw.get_channel_types(only_data_chs=True)[0]
+        if ref == "car":
+            raw = raw.set_eeg_reference(ref_channels="average", ch_type=ch_type)
+            raw.rename_channels(lambda x: f"{subject}_{x}")
+        elif ref == "wm":
+            raw = set_white_matter_reference(raw)
+        elif ref == "lap":
+            raw = set_laplacian_reference(raw)
+        elif ref == "bipolar":
+            pass
+        else:
+            raise ValueError(f"Unknown reference: {ref}")
+        # EDF/reference can leave data float32; MNE resample needs float64.
+        if raw._data.dtype != np.float64:
+            raw._data = raw._data.astype(np.float64)
+        if pre_gamma_fs is not None and raw.info["sfreq"] > pre_gamma_fs:
+            raw.resample(sfreq=pre_gamma_fs, n_jobs=-1)
+        raw = gamma.extract(raw, passband=band, copy=False, n_jobs=-1)
+        if raw._data.dtype != np.float64:
+            raw._data = raw._data.astype(np.float64)
+        raw.resample(sfreq=fs, n_jobs=-1)
+        return raw
+
+    # Per-run HG extraction, then concatenate the envelopes. This bounds the
+    # continuous filter-bank-Hilbert working set to a single run (~4x less peak
+    # memory than running gamma on the whole concatenated recording -- ~175G ->
+    # ~40G for the largest subjects). CAR is a per-timepoint spatial average, so
+    # per-run is identical to whole-recording; only negligible Hilbert edge
+    # effects differ, now confined to each run's own boundaries.
+    runs = dlayout.get(return_type="id", target="run", subject=subject,
+                       extension=".edf", desc=derivatives, **kwargs)
+    logger.info("sub-%s: per-run HG extraction over %d run(s), ref=%s",
+                subject, len(runs) if runs else 1, ref)
+    hg = []
+    if runs:
+        for r in runs:
+            raw = raw_from_layout(dlayout, subject=subject, run=[r],
+                                  extension=".edf", desc=derivatives, **kwargs)
+            hg.append(_extract_run(raw))
     else:
-        raise ValueError(f"Unknown reference: {ref}")
+        raw = raw_from_layout(dlayout, subject=subject, extension=".edf",
+                              desc=derivatives, **kwargs)
+        hg.append(_extract_run(raw))
 
-    # Downsample broadband before the continuous filter-bank Hilbert to bound
-    # memory. EDF/reference can leave data float32; MNE resample needs float64.
-    if raw._data.dtype != np.float64:
-        raw._data = raw._data.astype(np.float64)
-    if pre_gamma_fs is not None and raw.info["sfreq"] > pre_gamma_fs:
-        logger.info("Resampling broadband %g -> %g Hz before gamma.extract",
-                    raw.info["sfreq"], pre_gamma_fs)
-        raw.resample(sfreq=pre_gamma_fs, n_jobs=-1)
-
-    logger.info("Extracting continuous high-gamma envelope, band=%s", band)
-    raw = gamma.extract(raw, passband=band, copy=False, n_jobs=-1)
-
-    if raw._data.dtype != np.float64:
-        raw._data = raw._data.astype(np.float64)
-    logger.info("Resampling HG envelope -> %g Hz", fs)
-    raw.resample(sfreq=fs, n_jobs=-1)
+    if len(hg) > 1:
+        # Bads can differ per run; keep the channels common to all runs, in one
+        # consistent order, so the envelopes concatenate cleanly.
+        common = [c for c in hg[0].ch_names
+                  if all(c in r.ch_names for r in hg[1:])]
+        for r in hg:
+            r.pick(common)
+            r.reorder_channels(common)
+        raw_hg = mne.concatenate_raws(hg)
+    else:
+        raw_hg = hg[0]
 
     # Events at the FINAL rate; annotations are time-based so this is exact.
-    events, event_id = mne.events_from_annotations(raw)
-    return raw, events, event_id
+    events, event_id = mne.events_from_annotations(raw_hg)
+    return raw_hg, events, event_id
 
 
 def pooled_baseline_stats(raw_hg, onset_samples, tmin=-0.5, tmax=0.0):
