@@ -43,6 +43,8 @@ DEFAULT_WINDOWS = {
     "Resp_err": (-0.5, 0.5),
     "up_lex": (-0.3, 0.8),
     "off_lex": (-0.3, 0.9),
+    "up_lex_err": (-0.3, 0.8),    # error-trial lexical contrast (split_lex)
+    "off_lex_err": (-0.3, 0.9),
     "up_logfreq": (-0.3, 0.8),
     "stim_dur": (-0.2, 0.6),
 }
@@ -175,7 +177,7 @@ def good_baseline_onsets(tt, noisy_tag="NOISY_BSL"):
 
 
 def assemble_rerp_events(df, log_freq_map=None, include_resp=True,
-                         split_resp=False, nonword_sign=+0.5):
+                         split_resp=False, split_lex=False, nonword_sign=+0.5):
     """Build (events, event_id, covariates) for ``linear_regression_raw``.
 
     One event row per (trial, anchor). Lexicality is contrast-coded on the UP and
@@ -191,6 +193,16 @@ def assemble_rerp_events(df, log_freq_map=None, include_resp=True,
         frequency modulation (0 after centering).
     include_resp : bool          include a Response anchor.
     split_resp : bool            split Response into Resp (correct) / Resp_err.
+    split_lex : bool
+        If True, restrict the interpreted lexical contrast (``up_lex``/``off_lex``)
+        to response-CORRECT trials, routing response-ERROR trials' contrast into
+        separate nuisance covariates ``up_lex_err``/``off_lex_err``. This guards
+        against genuine lexical misjudgments (a real word judged as a nonword)
+        contaminating the stimulus-lexicality kernel with wrong-sign responses,
+        while still estimating each anchor's mean kernel from ALL trials. The
+        error kernels are a bonus: comparing ``up_lex_err`` to ``up_lex`` directly
+        tests whether the neural lexical signature attenuates/flips on misjudged
+        trials. Requires the ``resp_correct`` column; no-op if all trials correct.
     nonword_sign : float
         Contrast value for Nonword (Word = -nonword_sign). Default +0.5 so a
         covariate coefficient reads as the Nonword-Word effect.
@@ -199,7 +211,8 @@ def assemble_rerp_events(df, log_freq_map=None, include_resp=True,
     -------
     events : np.ndarray (n_events, 3) int
     event_id : dict[str, int]
-    covariates : pandas.DataFrame (n_events rows; up_lex, off_lex, up_logfreq, stim_dur)
+    covariates : pandas.DataFrame (n_events rows; up_lex, off_lex,
+        up_lex_err, off_lex_err, up_logfreq, stim_dur)
     """
     log_freq_map = log_freq_map or {}
     # Centered nuisance covariates.
@@ -213,21 +226,25 @@ def assemble_rerp_events(df, log_freq_map=None, include_resp=True,
     def lex_val(lex):
         return nonword_sign if lex == "Nonword" else -nonword_sign
 
-    recs = []  # (samp, code, up_lex, off_lex, up_logfreq, stim_dur)
+    recs = []  # (samp, code, up_lex, off_lex, up_lex_err, off_lex_err, up_logfreq, stim_dur)
     for i, r in df.reset_index(drop=True).iterrows():
         lv = lex_val(r["lexicality"])
+        # With split_lex, error trials feed the *_err contrast, not the interpreted one.
+        is_err = split_lex and not r["resp_correct"]
+        up_l, up_le = (0.0, lv) if is_err else (lv, 0.0)
+        off_l, off_le = (0.0, lv) if is_err else (lv, 0.0)
         recs.append((int(r["stim_samp"]), EVENT_CODES["Stim"],
-                     0.0, 0.0, 0.0, dur_c[i]))
+                     0.0, 0.0, 0.0, 0.0, 0.0, dur_c[i]))
         recs.append((int(r["up_samp"]), EVENT_CODES["UP"],
-                     lv, 0.0, lf_c[i], 0.0))
+                     up_l, 0.0, up_le, 0.0, lf_c[i], 0.0))
         recs.append((int(r["offset_samp"]), EVENT_CODES["Offset"],
-                     0.0, lv, 0.0, 0.0))
+                     0.0, off_l, 0.0, off_le, 0.0, 0.0))
         if include_resp and np.isfinite(r["resp_samp"]):
             if split_resp and not r["resp_correct"]:
                 code = EVENT_CODES["Resp_err"]
             else:
                 code = EVENT_CODES["Resp"]
-            recs.append((int(r["resp_samp"]), code, 0.0, 0.0, 0.0, 0.0))
+            recs.append((int(r["resp_samp"]), code, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0))
 
     arr = np.array(recs, dtype=float)
     order = np.argsort(arr[:, 0], kind="stable")
@@ -257,8 +274,10 @@ def assemble_rerp_events(df, log_freq_map=None, include_resp=True,
     covariates = pd.DataFrame({
         "up_lex": arr[:, 2],
         "off_lex": arr[:, 3],
-        "up_logfreq": arr[:, 4],
-        "stim_dur": arr[:, 5],
+        "up_lex_err": arr[:, 4],
+        "off_lex_err": arr[:, 5],
+        "up_logfreq": arr[:, 6],
+        "stim_dur": arr[:, 7],
     })
     return events, event_id, covariates
 
