@@ -54,14 +54,20 @@ EVENT_CODES = {"Stim": 1, "UP": 2, "Offset": 3, "Resp": 4, "Resp_err": 5}
 
 
 def _parse_desc(desc):
-    """'Phase/Condition/Lexicality/token/Accuracy' -> dict (missing -> '')."""
+    """'Phase/Condition/Lexicality/token/Accuracy[/Accuracy...]' -> dict.
+
+    Accuracy can be COMPOUND: the upstream scorer flags baseline-noise and
+    response-errors independently, so a trial may carry several accuracy tags in
+    fields 5+ (e.g. ``.../RESP_ERR/NOISY_BSL``). Capture ALL of them (join fields
+    4:) so downstream ``contains(tag)`` checks see every flag, not just the first.
+    """
     p = desc.split("/")
     return {
         "phase": p[0] if len(p) > 0 else "",
         "condition": p[1] if len(p) > 1 else "",
         "lexicality": p[2] if len(p) > 2 else "",
         "token": p[3] if len(p) > 3 else "",
-        "accuracy": p[4] if len(p) > 4 else "",
+        "accuracy": "/".join(p[4:]) if len(p) > 4 else "",
     }
 
 
@@ -141,32 +147,54 @@ def build_trial_table(raw, up_offsets, stim_phase="Auditory_stim",
     return tt
 
 
-def filter_trials(tt, condition, keep_response_errors,
-                  noisy_tag="NOISY_BSL", correct_tag="CORRECT"):
+# Accuracy tags marking a response error, INDEPENDENT of baseline quality. The
+# upstream scorer flags baseline-noise and response-errors separately (a trial can
+# carry both), so response validity is the ABSENCE of any of these -- not the
+# presence of a literal CORRECT tag.
+RESP_ERROR_TAGS = ("RESP_ERR", "LATE_RESP", "EARLY_RESP")
+
+
+def filter_trials(tt, condition, keep_response_errors, keep_noisy_baseline=False,
+                  noisy_tag="NOISY_BSL", resp_error_tags=RESP_ERROR_TAGS):
     """Select a task's trials, mirroring ``remove_response_error``.
 
-    Always drops ``NOISY_BSL`` trials. ``keep_response_errors`` controls whether
-    response-error trials are kept (True for Decision -- the pre-response UP/Offset
-    kernels are unaffected by a later button error -- False for Repeat/Passive).
-    A ``resp_correct`` bool column is added so the Response anchor can be split
-    into correct / error kernels.
+    ``resp_correct`` marks trials with a VALID response, defined as the ABSENCE of
+    any response-error tag (``RESP_ERR``/``LATE_RESP``/``EARLY_RESP``) -- NOT the
+    presence of a ``CORRECT`` tag. Baseline-noise and response-error tags are
+    independent upstream (a trial can carry both), so a ``NOISY_BSL`` trial with no
+    response-error tag had a valid response; only its baseline span is bad. (For
+    non-``NOISY_BSL`` trials this is identical to the old ``contains(CORRECT)``.)
 
     Parameters
     ----------
     tt : DataFrame from :func:`build_trial_table`.
     condition : str   raw condition tag to keep (e.g. 'Yes_No').
     keep_response_errors : bool
+        Keep response-error trials (True for Decision -- the pre-response UP/Offset
+        kernels are unaffected by a later button error -- False for Repeat/Passive).
+    keep_noisy_baseline : bool
+        Keep ``NOISY_BSL`` trials in the FIT set. Their stimulus/UP/offset/response
+        portion is behaviorally valid (RT distribution matches CORRECT), so with a
+        valid response they carry usable signal; only their baseline span is bad,
+        and that span is already excluded from the pooled mu/sd baseline
+        (:func:`good_baseline_onsets`), so the z-scoring is unaffected. Default
+        False keeps the original behavior (drop ``NOISY_BSL`` entirely).
     """
     df = tt[tt["condition"] == condition].copy()
     n0 = len(df)
-    df = df[~df["accuracy"].str.contains(noisy_tag, na=False)]
-    df["resp_correct"] = df["accuracy"].str.contains(correct_tag, na=False)
+    acc = df["accuracy"].fillna("")
+    df["resp_correct"] = ~acc.str.contains("|".join(resp_error_tags), regex=True)
+    if not keep_noisy_baseline:
+        df = df[~acc.str.contains(noisy_tag, na=False)]
     if not keep_response_errors:
         df = df[df["resp_correct"]]
     # UP anchor is required for the target kernels; drop trials without it.
     df = df[df["up_samp"].notna()]
-    logger.info("filter_trials[%s]: %d -> %d trials (keep_response_errors=%s)",
-                condition, n0, len(df), keep_response_errors)
+    n_noisy = int(df["accuracy"].str.contains(noisy_tag, na=False).sum())
+    logger.info("filter_trials[%s]: %d -> %d trials (keep_response_errors=%s, "
+                "keep_noisy_baseline=%s, %d NOISY_BSL kept)",
+                condition, n0, len(df), keep_response_errors,
+                keep_noisy_baseline, n_noisy)
     return df.reset_index(drop=True)
 
 
