@@ -11,42 +11,79 @@ import numpy as np
 from ieeg.calc.stats import time_perm_cluster
 
 
-def trial_level_outlier_removal(epochs, copy=False):
-    """Remove trials with globally elevated power using IQR method.
+# Median-absolute-deviation scale factor: MAD * MAD_TO_SIGMA estimates the
+# standard deviation of a normal distribution, so the thresholds below read in
+# familiar "sigma" units while staying robust to the very outliers we remove.
+MAD_TO_SIGMA = 1.4826
 
-    Identifies trials whose mean power across all channels and time points
-    exceeds Q3 + 1.5 * IQR, and sets the entire trial to NaN. This catches
-    global artifacts (e.g. EMG, movement) that elevate high-gamma power
-    uniformly across all channels but are too moderate for per-channel
-    outlier detection (outliers_to_nan) to flag.
+
+def trial_level_outlier_removal(epochs, thresh=10.0, sustained_thresh=8.0,
+                                copy=False):
+    """Robust per-channel outlier removal (median / MAD), in-place to NaN.
+
+    For each channel *independently*, a trial-channel cell is flagged when its
+    activity lies a robust-z beyond threshold from that channel's across-trial
+    distribution, and the whole cell (all time points of that trial on that
+    channel) is set to NaN. Robust-z is ``|x - median| / (MAD_TO_SIGMA * MAD)``,
+    so the spread is estimated from the median absolute deviation and a handful
+    of extreme cells cannot inflate it and mask themselves. Two complementary
+    per-trial statistics are screened:
+
+    * ``transient`` -- max ``|value|`` over time (brief spikes / electrical
+      artifacts), thresholded at ``thresh``;
+    * ``sustained`` -- mean value over time (whole-trial elevation / drift),
+      thresholded at ``sustained_thresh``.
+
+    This replaces the previous approach, which (a) took a trial mean across *all*
+    channels -- diluting any channel-local artifact across the array so it never
+    tripped a global fence -- and (b) leaned on a non-robust 15-SD
+    ``outliers_to_nan`` whose SD was itself inflated by the outliers. It is
+    intended to run on z-scored epochs, where channels are on a comparable scale.
+    Thresholds are deliberately high: the aim is to catch genuinely pathological
+    cells (many robust-SDs out) while acting as a near-no-op on clean data, so it
+    does not trim normal heavy-tailed variation and inflate downstream variance.
 
     Parameters
     ----------
     epochs : mne.BaseEpochs
-        Epochs to clean. Modified in-place unless copy=True.
+        Epochs to clean. Modified in-place unless ``copy=True``.
+    thresh : float
+        Robust-z threshold for the transient (max-over-time) statistic.
+    sustained_thresh : float
+        Robust-z threshold for the sustained (mean-over-time) statistic.
     copy : bool
         If True, operate on a copy.
 
     Returns
     -------
     mne.BaseEpochs
-        The cleaned epochs (same object if copy=False).
+        The cleaned epochs (same object if ``copy=False``).
     """
     if copy:
         epochs = epochs.copy()
-    data = epochs.get_data(copy=False)
-    # Mean power per trial across all channels and time points
-    trial_means = np.nanmean(data, axis=(1, 2))
-    q1 = np.percentile(trial_means, 25)
-    q3 = np.percentile(trial_means, 75)
-    iqr = q3 - q1
-    upper_fence = q3 + 1.5 * iqr
-    outlier_mask = trial_means > upper_fence
-    n_outlier = outlier_mask.sum()
-    if n_outlier > 0:
-        logging.info(f"  Trial-level IQR: removing {n_outlier}/{len(epochs)} "
-                     f"trials (global mean > {upper_fence:.4g})")
-        data[outlier_mask] = np.nan
+    data = epochs.get_data(copy=False)  # (n_trials, n_channels, n_times) view
+
+    def _robust_z(stat):  # stat: (n_trials, n_channels) -> per-channel robust-z
+        median = np.nanmedian(stat, axis=0)
+        mad = np.nanmedian(np.abs(stat - median), axis=0) * MAD_TO_SIGMA
+        # A flat/dead channel (MAD == 0) yields inf/nan; guard so it flags nothing.
+        mad = np.where(mad == 0, np.nan, mad)
+        return np.abs(stat - median) / mad
+
+    transient = _robust_z(np.nanmax(np.abs(data), axis=2)) > thresh
+    sustained = _robust_z(np.nanmean(data, axis=2)) > sustained_thresh
+    bad = transient | sustained  # (n_trials, n_channels)
+
+    n_bad = int(np.count_nonzero(bad))
+    if n_bad:
+        logging.info(
+            f"  Robust per-channel outliers: NaN {n_bad}/{bad.size} "
+            f"trial-channel cells ({100 * n_bad / bad.size:.2f}%); "
+            f"transient>{thresh}, sustained>{sustained_thresh}"
+        )
+        # bad is (n_trials, n_channels); indexing the first two axes selects
+        # whole time series, so the assignment NaNs every time point of each cell.
+        data[bad] = np.nan
     return epochs
 
 
