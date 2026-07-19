@@ -571,8 +571,10 @@ def direct_cross_domain_generalized_permutation_scores(
     train_tmax: float = 0.5,
     test_tmin: float = 0,
     test_tmax: float = 0.5,
+    cluster_forming_p: float = 0.05,
+    cluster_alpha: float = 0.05,
 ):
-    """Temporal generalization (train-time × test-time) decoding without CCA, with permutations and FDR.
+    """Temporal generalization (train-time × test-time) decoding without CCA, with a 2D cluster permutation test.
 
     For each CV fold, this function:
     - Constructs two sliding-window grids: a train-time grid within [train_tmin, train_tmax] and
@@ -582,8 +584,11 @@ def direct_cross_domain_generalized_permutation_scores(
     - Builds a permutation baseline at each cell by shuffling y1 in the training split ``n_permutations`` times.
 
     After all folds finish, scores are averaged across folds to obtain a 2D observed map and a corresponding
-    permutation distribution per cell. One-sided per-cell p-values are computed from the permutation null and
-    then corrected across the 2D field using FDR-BH.
+    permutation distribution per cell. Each cell is standardised against its empirical permutation null
+    (z = (obs - null_mean) / null_std); suprathreshold cells (z above the ``cluster_forming_p`` z-critical value)
+    are grouped into clusters whose MASS (sum of z) is compared to the permutation distribution of the maximum
+    cluster mass. Using mass (rather than cluster size/extent) prevents a large blob of weakly-suprathreshold
+    cells from being flagged significant purely by area — the same convention as ``permutation_cluster_1d``.
 
     Parameters
     ----------
@@ -613,6 +618,12 @@ def direct_cross_domain_generalized_permutation_scores(
         Temporal range (seconds) for train-time windows (applied to X1 on the training split).
     test_tmin, test_tmax : float, default=(0, 0.5)
         Temporal range (seconds) for test-time windows (applied to X2 on the test split).
+    cluster_forming_p : float, default=0.05
+        Cluster-forming threshold (one-sided p), converted to a z-critical value. Cells with
+        z above this threshold can join a cluster. Lower values (e.g. 0.01) yield more focal
+        clusters and reduce over-extension across the autocorrelated train×test grid.
+    cluster_alpha : float, default=0.05
+        Cluster-level significance threshold applied to the cluster-mass permutation p-value.
 
     Returns
     -------
@@ -620,8 +631,11 @@ def direct_cross_domain_generalized_permutation_scores(
         Observed score (``scoring``) per (train-time, test-time) cell and per fold.
     perm_scores : ndarray, shape (T_train, T_test, n_permutations, n_folds)
         Permutation baseline scores per cell, permutation, and fold.
-    pvals_fdr : ndarray, shape (T_train, T_test)
-        FDR-BH corrected per-cell p-values (one-sided; greater-is-better).
+    pvals_corrected : ndarray, shape (T_train, T_test)
+        Cluster-corrected p-values (whole-cluster; one-sided, greater-is-better). Cells not in
+        any suprathreshold cluster are 1.0. NOTE: these are cluster-level p-values — a significant
+        cluster means an effect exists somewhere in it, and does NOT license per-cell / extent
+        claims (Sassenhagen & Draschkow, 2019).
     """
     scorer = get_scorer(scoring)
     splits = list(cv.split(X1, y1))
@@ -706,66 +720,63 @@ def direct_cross_domain_generalized_permutation_scores(
 
     P = n_permutations
 
-    # --- 2D cluster-based permutation correction ---
+    # --- 2D cluster-based permutation correction (MASS-based) ---
+    # Each cell is standardised against its empirical permutation null and
+    # suprathreshold cells are grouped into clusters whose MASS (sum of z) is
+    # tested against the null distribution of the maximum cluster mass. This is
+    # the same convention as the 1D ``permutation_cluster_1d`` in ``decoder.py``.
+    #
+    # Why mass and not extent (cluster cell-count): the sliding windows overlap
+    # heavily (e.g. 0.2 s window at 0.02 s step => 90% shared samples), so the
+    # accuracy map is strongly autocorrelated and weakly-above-chance cells form
+    # large contiguous blobs. An extent statistic flags the ENTIRE blob (weak
+    # interior included) whenever its area beats the null; mass weights each cell
+    # by effect strength, so broad-but-weak regions no longer dominate by area.
     from scipy.ndimage import label as nd_label
+    from scipy.stats import norm
 
-    # Raw per-cell p-values
-    pvals_raw = ((perm_mean >= observed_mean[..., None]).sum(axis=2) + 1) / (P + 1)
-
-    cluster_p_thresh = 0.05
-    cluster_alpha = 0.05
-
-    # Out-of-bounds (train, test) cells were filled with NaN. NaN comparisons
-    # return False, so those cells get a spuriously low p-value (~1/(P+1)) and
-    # would otherwise be marked significant and merged into clusters. Exclude
-    # them explicitly from both the observed and the null cluster maps. (No-op
-    # for the current symmetric train/test grids, but required as soon as a
-    # non-symmetric [tmin, tmax] is used.)
+    # Out-of-bounds (train, test) cells were filled with NaN; exclude them from
+    # both the observed and null cluster maps. (No-op for symmetric train/test
+    # grids, but required for non-symmetric [tmin, tmax].)
     valid = ~np.isnan(observed_mean)
-    pvals_raw[~valid] = 1.0
 
-    # Observed binary map and clusters
-    obs_sig = (pvals_raw <= cluster_p_thresh) & valid
-    obs_labeled, obs_n_cl = nd_label(obs_sig)
-    obs_cluster_masses = []
-    for ci in range(1, obs_n_cl + 1):
-        cl_mask = obs_labeled == ci
-        obs_cluster_masses.append(cl_mask.sum())
+    # Per-cell z against the empirical permutation null (robust to the exact
+    # chance level, e.g. under class imbalance).
+    with np.errstate(invalid="ignore", divide="ignore"):
+        null_mean = np.nanmean(perm_mean, axis=2)
+        null_std = np.maximum(np.nanstd(perm_mean, axis=2, ddof=1), 1e-12)
+        z_obs = (observed_mean - null_mean) / null_std
+        z_perm = (perm_mean - null_mean[..., None]) / null_std[..., None]
 
-    # Build null distribution of max cluster size from permutations.
-    # For each permutation p, treat that permutation as the "observed"
-    # and compute per-cell p-values against the remaining permutations.
+    # One-sided (greater-is-better) cluster-forming z-threshold.
+    z_crit = norm.ppf(1.0 - cluster_forming_p)
+
+    def _clusters_2d(z):
+        sig = (z > z_crit) & valid
+        labeled, n_cl = nd_label(sig)
+        masses = [float(np.nansum(z[labeled == ci])) for ci in range(1, n_cl + 1)]
+        return labeled, n_cl, masses
+
+    obs_labeled, obs_n_cl, obs_masses = _clusters_2d(z_obs)
+
+    # Null distribution of the maximum cluster mass across permutations.
     null_max_cluster = np.zeros(P)
     for pi in range(P):
-        # This permutation's score map
-        perm_obs = perm_mean[:, :, pi]                        # (Ttr, Tte)
-        # p-value of this permutation against the *remaining* P-1 permutations.
-        # Counting all P permutations >= perm_obs includes the self-comparison
-        # (perm_obs >= perm_obs is always True), so it equals the rest-count + 1.
-        # Hence ((rest_count) + 1) / P == count_all / P — exactly, no np.delete.
-        count_all = (perm_mean >= perm_obs[..., None]).sum(axis=2)  # includes self
-        perm_p = count_all / P
-        perm_sig = (perm_p <= cluster_p_thresh) & valid
-        perm_labeled_i, perm_n_cl = nd_label(perm_sig)
-        if perm_n_cl == 0:
-            null_max_cluster[pi] = 0
-        else:
-            # cluster sizes via bincount over labels (0 = background)
-            sizes = np.bincount(perm_labeled_i.ravel())[1:]
-            null_max_cluster[pi] = sizes.max()
+        _, _, masses = _clusters_2d(z_perm[:, :, pi])
+        null_max_cluster[pi] = max(masses) if masses else 0.0
 
-    # Assign cluster-level p-values
-    pvals_corrected = np.ones_like(pvals_raw)
-    mask = np.zeros_like(pvals_raw, dtype=bool)
+    # Assign cluster-level (whole-cluster) p-values.
+    pvals_corrected = np.ones_like(observed_mean)
+    mask = np.zeros_like(observed_mean, dtype=bool)
     for ci in range(1, obs_n_cl + 1):
         cl_mask = obs_labeled == ci
-        cl_mass = obs_cluster_masses[ci - 1]
-        cl_p = (np.sum(null_max_cluster >= cl_mass) + 1) / (P + 1)
+        cl_p = (np.sum(null_max_cluster >= obs_masses[ci - 1]) + 1) / (P + 1)
         pvals_corrected[cl_mask] = cl_p
         if cl_p <= cluster_alpha:
             mask[cl_mask] = True
 
-    logger.info(f"  2D cluster correction: {obs_n_cl} observed clusters, "
+    logger.info(f"  2D cluster correction (mass, forming p={cluster_forming_p}, "
+                f"alpha={cluster_alpha}): {obs_n_cl} observed clusters, "
                 f"{mask.sum()} significant cells")
 
     return obs_scores, perm_scores, pvals_corrected
