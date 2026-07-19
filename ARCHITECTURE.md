@@ -1,0 +1,584 @@
+# `lexical_pipeline` — Architecture & Module Reference
+
+`lexical_pipeline` is the reusable, **dataset-agnostic iEEG core** ("the kernel")
+for the Lexical paradigm family (LexicalDecRep NoDelay, the Uniqueness-Point
+experiment, …). It holds the algorithms and data contracts; the two **driver**
+repos (one per BIDS dataset) hold the dataset-specific scripts, stimulus
+metadata, subject lists, `dataset.toml`, and sbatch launchers, and import from
+here. The kernel is therefore documented below as a **library** — modules,
+public functions/classes, their inputs/outputs, and how they compose along the
+pipeline **preprocess → epoch → HG(A)/TFR → rERP / decoding / decomposition →
+stats** — not as a set of runnable scripts. (Several modules do expose an
+argparse `main()` so a driver can shell out to them, but the reusable surface is
+the functions.)
+
+Install is editable and offline on the HPC conda env: runtime deps
+(numpy/pandas/scipy/scikit-learn/mne/mne-bids/h5py/tqdm/tensorly + CoganLab
+`ieeg`) come from the per-dataset env, so
+`pip install -e . --no-deps --no-build-isolation`. Optional heavy deps
+(`dPCA`, `torch`/`geotorch`/`sca`) are imported **lazily** inside their one
+module so importing the package in the normal env stays cheap.
+
+> **Branch note (read-only).** This doc describes the union of the current
+> `feat/sca` branch **plus** three unmerged topic branches whose additions are
+> called out inline: the mass-based 2D cluster test in
+> `decoding/cross_decoder.py` (`fix/cross-decoding-cluster`),
+> `rerp/readout.word_nonword_kernels` (`feat/rerp-word-nonword`), and the new
+> `stim/` package + lexicon confound-audit toolkit
+> (`lexicon/arpabet_features.py`, `lexicon/token_sets.py`, `stim/acoustics.py`,
+> `stim/confound.py`, on `feat/stim-confound-audit`). Where a feature exists only
+> on a branch it is tagged **[branch]**.
+
+## Module map
+
+```
+src/lexical_pipeline/
+  config.py                         Per-dataset config loader (dataset.toml -> typed accessors)
+  __init__.py                       Package docstring + __version__
+
+  preprocess/                       Raw -> clean -> referenced -> epoched HG power / TFR
+    denoise.py                      Raw -> derivatives/clean (drop EEG/Trigger, line-noise, outlier marks)
+    apply_eeg.py                    Contract A: drop late-found EEG channels from clean
+    apply_muscle.py                 Contract B: mark manually-flagged muscle channels in clean
+    save_bipolar_derivative.py      Build a desc-bipolar derivative (adjacent within-shank pairs)
+    parcellation.py                 Electrode coords -> a2009s atlas ROI labels (tkRAS->voxel sphere vote)
+    preproc_utils.py                Shared tsv/outlier/eeg/muscle helpers for the above
+    epoching.py                     Generic epoching + high-gamma-power engine (referencing, save epochs+bands)
+    tfr.py                          Wavelet scaleogram engine (full freq axis) from epoch(raw) derivatives
+
+  lexicon/                          Word/nonword landmark + phonetics utilities
+    up_alignment.py                 Uniqueness/Deviation-Point aligned epoching (phoneme index -> time offset)
+    arpabet_features.py    [branch] ARPAbet phone -> articulatory feature vectors
+    token_sets.py          [branch] Resolve which tokens an analysis should run on (designed vs presented)
+
+  stim/                    [branch] Stimulus-audio + confound-audit toolkit
+    acoustics.py           [branch] Log-mel / envelope on the neural time grid; onset decoding
+    confound.py            [branch] "Is a contrast confounded by its own phonetics?" tests
+
+  stats/                            Group/permutation statistics
+    hga.py                          Trial outlier removal + windowed permutation-cluster w/ extent growth
+
+  rerp/                             Overlap-corrected regression-ERP (rERP / "unfold") GLM
+    io.py                           Continuous HG extraction + pooled pre-Cue baseline z-score
+    design.py                       Trial table, anchors, events/covariates, FIR design, VIF gate
+    fit.py                          linear_regression_raw deconvolution (+ ridge fallback)
+    readout.py                      Per-channel kernel metrics (+ word/nonword reconstruction [branch])
+    sig.py                          Per-electrode kernel significance via label-permutation refits
+    group.py                        Group sign-flip cluster test on the target kernels
+
+  decoding/                         Task-agnostic decoders + prep helpers
+    decoder.py                      Within-domain CV permutation decoding, patterns, 1D cluster/sign-flip
+    cross_decoder.py                Direct cross-domain (train X1 / test X2) decoding + 2D cluster [branch]
+    parc_utils.py                   Collapse a2009s labels into decoding ROIs; hemisphere grouping
+
+  decomposition/                    Latent-factor math (dataset-agnostic, raw-numpy-in/out)
+    nmf.py                          Classical NMF + non-negativity handling
+    semi_nmf.py                     Semi-NMF (W>=0, H real) via k-means init + closed-form H
+    sca.py                          Sparse Component Analysis (glaserlab/sca; torch, lazy)
+    tca.py                          Tensor CP/PARAFAC (tensorly)
+    dpca.py                         demixed PCA (dPCA package, lazy)
+
+  data/                             Packaged atlas resources
+    FreeSurferColorLUT.txt, a2009s.csv
+```
+
+---
+
+## `config` — per-dataset configuration
+
+`config.py` is the single source of truth for everything the pipeline used to
+hardcode: paths, task names, and per-dataset preprocessing tables. Each driver
+repo ships a `dataset.toml`; the kernel's CLIs read it as argparse defaults.
+
+- **`find_config(explicit=None) -> str`** resolves the toml by precedence:
+  explicit `--config` path → `$LEXPIPE_DATASET_CONFIG` env var → nearest
+  `dataset.toml` walking up from cwd.
+- **`load(path=None) -> DatasetConfig`** parses it with `tomllib`.
+- **`DatasetConfig`** exposes typed accessors. Relative paths in the toml resolve
+  against the **toml's own directory** (`_resolve`), so config is independent of
+  cwd or where the code lives.
+  - `[paths]`: `bids_root`, `raw_root` (falls back to `bids_root`), `recon_dir`,
+    `result_root`, `eeg_dir`, `muscle_dir`.
+  - `[task]`: `input_task` (BIDS acquisition task in raw filenames) and
+    `output_task` (**load-bearing** derivative task tag written into output
+    BIDSPaths).
+  - `[preproc]` policy methods: `should_drop_trigger(subject)`,
+    `needs_crop(subject)` (crop_empty set), `recon_id(subject)` (BIDS id →
+    FreeSurfer recon id, e.g. `D0019 → D19` via a `recon_id_format`).
+  - `table(name)` gives raw dict access for other per-dataset tables.
+
+**Driver contract:** drivers inject dataset-specific paths/subject-sets purely
+through this toml; every kernel function that needs them takes them as explicit
+arguments (or a `cfg`/`config` param) so no dataset constant is baked into the
+kernel.
+
+---
+
+## `preprocess` — raw → clean → referenced → epoched HG / TFR
+
+The lab pipeline was refactored out of a monolithic `batch_preproc.py`; this
+subpackage is the reusable engine.
+
+### `denoise.py` — generate `derivatives/clean`
+The "generate clean" half of preprocessing (extracted from the original
+`linernoise` + `outlierchs` stages). Per subject:
+- **`linenoise(subject, task, raw_root, bids_root, eeg_dir, cfg)`** — read raw
+  iEEG from a BIDS layout, drop EEG + Trigger/marker channels (per-subject EEG
+  list from `<eeg_dir>/<subject>_eeg_chans.csv` + the Trigger-drop rule),
+  line-noise filter twice (`ieeg.mt_filter.line_filter`, notch 60/120/180/240 Hz),
+  optionally `crop_empty_data`, then `save_derivative` as `derivatives/clean`
+  (**EDF, no CAR** — bad channels keep their signal, only `channels.tsv` is
+  annotated) and strip run-boundary rows from `events.tsv`.
+- **`outlierchs(subject, task, bids_root, cfg)`** — re-read clean, mark outlier
+  channels via `ieeg.navigate.channel_outlier_marker`, write `bad/outlier` into
+  `channels.tsv`. Idempotent (skipped if already marked).
+- `main(...)` wires config → both stages.
+
+### `apply_eeg.py` — Contract A (late EEG drop)
+Companion for EEG channels only spotted after clean was written. Re-does the same
+**physical drop** starting from the already-written clean derivative, so clean
+stays consistent with "EEG channels are simply not present" (rather than
+annotated). Snapshots existing `status`/`status_description` (outlier/muscle
+marks) before re-save, since `save_derivative` rewrites `channels.tsv` from
+`info['bads']` and would lose descriptions; then restores them.
+`apply_one(...)`, `main(...)`, `--subject all` walks every `*_eeg_chans.csv`.
+
+### `apply_muscle.py` — Contract B (muscle marks)
+Muscle channels are identified outside the pipeline (sister Muscle GUI) and
+exported one CSV per subject. Writes `status=bad, status_description=muscle` into
+each run's clean `channels.tsv`. Idempotent. `--subject all` walks every
+`*_muscle_chans.csv`.
+
+### `save_bipolar_derivative.py` — bipolar reference derivative
+- **`preproc(bids_layout, subject)`** groups contacts by shank (name prefix),
+  sorts by contact index, forms **adjacent bipolar pairs** (A−B), builds a new
+  Raw of bipolar channels, derives bipolar coordinates as montage midpoints,
+  preserves annotations and aligns absolute timing via `meas_date`.
+- **`main(bids_root, subject)`** saves as a BIDS derivative with `desc="bipolar"`.
+
+### `parcellation.py` — electrodes → atlas ROI
+Assigns each electrode an a2009s (Destrieux) atlas label using a MATLAB-compatible
+coordinate pipeline.
+- **`tkr_ras_to_voxel(tkr_ras_mm, image)`** — exact FreeSurfer surface-RAS (tkRAS,
+  mm) → continuous voxel IJK via the volume header's `inv(vox2ras_tkr)` (no
+  hardcoded conform constants).
+- **`main(bids_root, recon_dir, subject, ref, radius_mm, config)`** — sphere-vote
+  each contact against the aparc.a2009s volume within `radius_mm`, join to
+  `data/a2009s.csv` / `FreeSurferColorLUT.txt`, write per-electrode labels.
+  Uses `config.recon_id` to map BIDS subject → FreeSurfer recon.
+
+### `preproc_utils.py` — shared helpers
+Parameterized re-implementations of what the original `utils.batch` provided:
+`bids_task_tag` (BIDS `task-` label = tag minus underscores), `channels_tsv_dir`,
+`ensure_dir`, `load_eeg_chs`, `load_muscle_chs`, `update_tsv` (drop boundary rows
+from each run's clean `events.tsv`), `detect_outlier` (idempotency check),
+`update_muscle_chs`. Dataset-specific directories/tables are now passed in, not
+module constants.
+
+### `epoching.py` — generic epoching + high-gamma-power engine
+Reusable helpers extracted from the NoDelay `extract_ieeg_epochs`. The
+task-specific orchestration (which conditions/phases exist, the event grammar,
+per-phase offsets, UP/Delay landmarks) lives in each **driver**, which imports
+these and passes its own `output_task` / `bands` / `global_event_id` /
+`hierarchy_key`.
+- **`pick_event_name(epochs, level, hierarchy_key)`** — pick one level from the
+  hierarchical event names (`Phase/Condition/Lexicality/token/Accuracy`), move the
+  rest into `epochs.metadata` as a DataFrame.
+- **`align_event_mapping(epochs, global_event_id)`** — remap `event_id` to the
+  dataset-global id dict and rewrite the events matrix.
+- **`interpolate(epochs, min_trials_per_class)`** — fill per-channel/per-class
+  NaNs using class/global mean & std.
+- **`set_laplacian_reference(raw)`** — 1-D Laplacian/bipolar re-reference along
+  each electrode shaft.
+- **`set_white_matter_reference(raw)`** — WM reference from channels labeled white
+  matter.
+- **`save_epochs_and_bands(task_epochs, baseline_epoch, condition_, phase_, tmin,
+  tmax, t_offset, fs, bids_layout, ref, subject, global_event_id, output_task,
+  bands)`** — for one phase×condition pair, save raw, band-pass, and **power**
+  epochs (this is where `gamma.extract`-style HG power is produced on short
+  per-phase epochs). Referencing scheme `ref` ∈ CAR / wm / lap / bipolar.
+
+### `tfr.py` — wavelet scaleogram engine
+Companion to `epoching`: where `save_epochs_and_bands` gives HG/band *power*,
+this gives a **full frequency axis** per trial from the already-saved
+`epoch(raw)` derivatives.
+- **`compute_tfr(epochs, f_low, f_high, k0, decim, fs, n_jobs)`** — continuous
+  wavelet scaleogram of one Epochs. Raw epochs carry a ±0.5 s wavelet edge pad
+  that is `crop_pad`-ed off afterward, so the TFR spans exactly the window of
+  interest and matches the `epoch(band)(power)` time axis. No `global_event_id`
+  remap / `t_offset` needed (raw epochs were already aligned when written).
+- **`tfr_power_path(...)` / `save_tfr_power(...)`** — write each `EpochsTFR` under
+  `derivatives/tfr(<ref>)/`, datatype `tfr(power)`, suffix `tfr`,
+  `task-<output_task>`, `proc-<phase|baseline>`, `desc-<condition>`, `.hdf5`
+  (via `EpochsTFR.save`, read back with `mne.time_frequency.read_tfrs`).
+
+---
+
+## `lexicon` — landmarks + phonetics
+
+### `up_alignment.py` — UP/DP-aligned epoching
+Stimuli are spoken words/nonwords with forced-alignment phoneme timing in
+`<annotations_dir>/<token>_phones.txt`. Each token has a **uniqueness point (UP,
+words) / deviation point (DP, nonwords)** — a 1-indexed phoneme position in the
+stimulus-properties CSV (`uniqueness_point` column). This module turns that
+phoneme index into a per-trial time offset (seconds from auditory-stim onset) and
+cuts `Auditory_stim` epochs re-aligned to that moment (time-locked to lexical
+identifiability), mirroring the per-trial event-shifting the epoching engine uses
+for the Delay phase.
+- **`read_phone_timings(token, ann_dir)`** — forced-alignment phoneme timings.
+- **`load_up_offsets(stim_csv, ann_dir) -> dict[token -> offset_seconds]`**.
+- **`cut_up_aligned_epochs(raw, events, event_id, condition, tmin, tmax,
+  up_offsets, logger)`** — cut re-aligned epochs.
+- `_token_from_description` extracts the token from the hierarchical annotation.
+- Dataset-agnostic: all stimulus paths passed in by the driver.
+
+### `arpabet_features.py` **[branch: stim-confound-audit]**
+ARPAbet phone → articulatory feature vectors (place/manner/voicing, vowel
+height/backness, etc.), motivated by auditory cortex encoding articulatory
+features (Mesgarani et al. 2014) and by identity being too sparse for a valid
+per-position chi-square (features are dense). The 39-symbol table is hardcoded
+(auditable, citable, avoids perturbing the conda env). Handles the two datasets'
+stress-digit disagreement (`AH` vs `AH0`) by stripping stress internally.
+`strip_stress`, `stress_level`, `is_vowel`, `feature_names(include_stress)`,
+`feature_vector(phone, include_stress)`, `parse_phonemes(s)`.
+
+### `token_sets.py` **[branch: stim-confound-audit]**
+Resolves which stimulus tokens an analysis should run on. The designed set (the
+stimulus CSV) is **not** the presented set: in NoDelay, `stim_properties.csv` has
+168 tokens but the retained cohort only heard 84 (excluded subjects ran a
+different list), and lexicality decoding reads AUC 0.867 on all 168 vs 0.736 on
+the presented 84 — a different stimulus distribution, not a subset. "Presented"
+is read from `derivatives/behav/` (via `retained_trial_counts`), not raw events.
+- **`retained_trial_counts(bids_root, excluded_subj, require_correct)`**.
+- **`resolve_token_set(mode, stim_csv, bids_root, excluded_subj, match_csv,
+  min_trials, require_correct)`** — returns the stimulus table restricted to the
+  tokens the analysis should use.
+- **`describe_token_set(d, label)`** — log the lexicality×neighborhood balance.
+- Dataset-agnostic: assumes no token count, phoneme count, or optional columns.
+
+---
+
+## `stim` — stimulus-audio & confound audit **[branch: stim-confound-audit]**
+
+Answers whether a stimulus contrast (e.g. word vs nonword) is confounded by its
+own **acoustics/phonetics** before any neural claim is attributed to the stimuli.
+
+### `acoustics.py`
+Per-token log-mel spectrograms + amplitude envelopes resampled onto the **same
+frame rate as the HG analysis** (`time_grid(fs, t_max)`), so acoustic and neural
+time courses overlay without resampling at comparison time.
+- Alignment `align='file'` (t=0 at wav start) vs `align='speech'` (re-zero to
+  detected speech onset) is **not interchangeable**: NoDelay Words carry
+  systematically more leading silence than Nonwords (speech onset 2.06 vs 0.09 ms,
+  d=1.18), making lexicality decodable from onset timing alone at AUC 0.83 — a
+  stimulus-prep artefact, so file-aligned acoustic results need the speech-aligned
+  version beside them.
+- **`speech_onset(path, thresh_db)`** (aligner-independent, read off the waveform
+  so it means the same thing cross-dataset), **`leading_zero_samples(path)`**,
+  **`token_features(...)`** (log-mel, RMS envelope, audio coverage on the grid),
+  **`load_token_stack(...)`** → `(mel[n,n_mels,T], env[n,T], covered[n,T])`,
+  **`coverage_fraction(covered)`**, **`auc_over_time(stack, y, …)`** and
+  **`auc_over_time_perm(...)`** (per-frame CV ROC-AUC + token-level permutation
+  null).
+
+### `confound.py`
+Tests the **falsifiable** claim (not the vacuous "lexicality is decodable from the
+phoneme string"): *would a purely sublexical, positional/additive, linear encoder,
+cross-validated on held-out tokens, already show a class difference?* — i.e.
+whether the classes' positional-marginal phonetic distributions are exchangeable.
+Always pair a null with a positive control and report the permutation null's 95th
+percentile as the minimum detectable AUC.
+- **`prefix_decoding(...)`** — class decodability from the first *k* phonemes, for
+  every *k* (identity or feature design; `identity_design`/`feature_design`,
+  `pad_phonemes`).
+- **`positional_chi2(...)`** — Monte-Carlo chi-square per phoneme position,
+  family-corrected across positions.
+- **`time_resolved_auc(...)`** — decodability from *what has been heard by time t*
+  (`heard_mask`), with `count_only_auc` as a "number of phonemes heard" control.
+- **`onset_decoding(...)`** — decodability from onset-timing scalars alone (no
+  spectral content).
+- **`prefix_matched_pairs(...)`** — greedy 1:1 opposite-class pairs sharing their
+  first *k* phones.
+- Dataset-agnostic: unequal-length tokens are padded, so 5-phoneme and 7–8-phoneme
+  designs both work.
+
+---
+
+## `stats` — permutation-cluster HGA machinery
+
+### `hga.py`
+Reusable machinery shared by the per-dataset HGA drivers (`time_perm_bands` and
+the `diff_*` contrast scripts).
+- **`trial_level_outlier_removal(epochs, thresh, sustained_thresh, copy)`** —
+  robust per-channel outlier removal to NaN. Per (trial,channel) it robust-z's a
+  transient stat (`max|x|` over time) and a sustained stat (`mean x`) against the
+  channel's median/MAD (`MAD_TO_SIGMA`), NaN-ing the whole time series of any cell
+  above threshold. Flat/dead channels (MAD=0) flag nothing.
+- **`windowed_cluster_with_extent(win_act, win_bsl, full_act, full_bsl,
+  n_channels, n_times, w0, p_thresh, n_perm, tails, ignore_adjacency, n_jobs)`** —
+  the window-restricted permutation cluster test the drivers used to duplicate
+  inline. The **significance decision** is a `ieeg.stats.time_perm_cluster` test
+  over the **window only** (so the cluster-size null is built from exactly that
+  window); the window mask/pvals are embedded onto the full epoch axis at
+  `[w0 : w0+win_len]`. Then, **only if a cluster reaches a window edge**, the mask
+  is grown outward in both directions through contiguous pointwise-suprathreshold
+  (`pvals_full < p_thresh`) samples of a full-epoch permutation, restoring full
+  temporal extent **without changing which channels/clusters are significant**.
+  Returns full-axis `(mask, pvals)` plus window-only `(mask_w, pvals_w)` for the
+  caller's sig-channel selection. *(Per MEMORY: the backward extent growth here is
+  the source of some pre-stim significance leakage — the growth walks left out of
+  the window edge whenever the edge sample is significant.)*
+
+---
+
+## `rerp` — overlap-corrected regression-ERP (rERP / "unfold") GLM
+
+Estimates, from the **continuous** HG envelope, one coefficient time course
+(kernel) per event anchor and per covariate, with overlap deconvolution. The two
+scientific **target kernels** are `up_lex` (UP-locked Nonword−Word lexical
+kernel) and `off_lex` (offset-locked). Anchors: **Stim onset / UP / Offset /
+Response**.
+
+### `io.py` — continuous HG + baseline z-score
+The fit needs HG as ONE CONTINUOUS `Raw` on the full (concatenated-run) timeline
+(unlike the epoched HGA engine, which runs `gamma.extract` on short epochs).
+- **`load_continuous_hg(bids_layout, subject, ref, band, fs, pre_gamma_fs,
+  drop_trigger)`** — clean/bipolar EDF → Raw → reference (CAR/wm/lap/bipolar,
+  mirroring `extract_ieeg_epochs`) → resample to `pre_gamma_fs` (default 512 Hz,
+  ~4× cheaper filter-bank-Hilbert vs native 2048 Hz) → `gamma.extract` (BaseRaw
+  overload; band 70–200 Hz) → resample to `fs` (default 128 Hz).
+- **`pooled_baseline_stats(raw_hg, onset_samples, tmin, tmax)`** — per-channel
+  mean/SD pooled over the `[tmin,tmax]` span before each onset.
+- **`baseline_normalize(raw_hg, onset_samples, tmin, tmax, log10, highpass)`** —
+  z-score each channel by a **single** pooled per-channel (μ,σ) over all good
+  pre-Cue spans, applied to the whole continuous trace. Same z-units as the
+  epoched pipeline (`stats.rescale(mode='zscore')`); keeps continuity (required
+  for overlap regression) and, being a per-channel affine rescale, changes kernel
+  units not shapes. Per-trial baseline *subtraction* is intentionally not done.
+
+### `design.py` — trial table, anchors, events/covariates, FIR design, VIF gate
+Builds, from the hierarchical annotations, the whole GLM design.
+- **`build_trial_table(raw, up_offsets, stim_phase, cue_phase, resp_phase)`** —
+  group annotations into trials, compute anchor sample indices (Stim/UP/Offset/
+  Response). `_parse_desc` reuses the 5-field grammar
+  `Phase/Condition/Lexicality/token/Accuracy`.
+- **`filter_trials(tt, condition, keep_response_errors, keep_noisy_baseline,
+  noisy_tag, resp_error_tags)`** — task trial selection mirroring
+  `remove_response_error` / `drop_bad_trials`.
+- **`good_baseline_onsets(tt, noisy_tag)`** — Cue onsets of non-`NOISY_BSL` trials
+  (the baseline pool for `io.baseline_normalize`).
+- **`assemble_rerp_events(df, log_freq_map, include_resp, split_resp, split_lex,
+  nonword_sign)`** → `(events, event_id, covariates)` for
+  `mne.stats.linear_regression_raw`. Kernels `{Stim, UP, Offset, Resp[,Resp_err]}`
+  = mean anchor responses; contrast covariates `up_lex` (Nonword +0.5 / Word −0.5,
+  UP rows → TARGET 1), `off_lex` (same contrast, Offset rows → TARGET 2); nuisance
+  covariates `up_logfreq` (centered Zipf, UP rows) and `stim_dur` (centered
+  duration, Stim rows).
+- **`build_design_matrix(events, event_id, covariates, windows, sfreq, n_times)`**
+  — sparse **time-expanded (Toeplitz/FIR)** design, one block per predictor
+  (`_predictor_impulses`).
+- **`design_vif_report(X, col_slices, targets, vif_threshold, cond_threshold)`** —
+  per-predictor max VIF + condition number + a **go/no-go gate** on the target
+  blocks. The UP and Offset FIR blocks are only separable when the UP→offset gap
+  varies enough across trials (early group), so estimability must be **checked,
+  not assumed**, before fitting.
+
+### `fit.py` — the deconvolution step
+- **`fit_rerp(raw_hg, events, event_id, covariates, windows, solver, reject,
+  decim)`** — OLS overlap-corrected rERP via `mne.stats.linear_regression_raw`.
+  Targets read out directly as `evokeds['up_lex']` / `evokeds['off_lex']`, each on
+  its own per-anchor window (`_windows_to_dicts`; `_drop_zero_covariates` prunes
+  all-zero columns like `up_logfreq` with no frequency map).
+- **`fit_rerp_ridge(raw_hg, events, event_id, covariates, windows, alphas)`** —
+  regularized fallback for VIF-flagged subjects: builds the same
+  `design.build_design_matrix` and solves with sklearn `RidgeCV`, returning
+  kernels in the same dict form.
+
+### `readout.py` — per-channel kernel quantification
+- **`kernel_readout(evokeds, ch_names, targets, window, dominance_ratio)`** — per
+  channel, peak amplitude, peak latency, rising 50%-of-peak latency, signed area
+  of `up_lex`/`off_lex` (`_latency_metrics`), plus a **provisional** per-channel
+  dominance label (QC only — authoritative UP-vs-offset dissociation is decided at
+  the group level, not per subject). `save_readout(df, path)` → CSV.
+- **`word_nonword_kernels(evokeds, nonword_sign=+0.5)`** **[branch:
+  rerp-word-nonword]** — reconstruct per-condition responses from anchor+contrast:
+  `<anchor>_word = anchor − nonword_sign·lex`,
+  `<anchor>_nonword = anchor + nonword_sign·lex`, so
+  `nonword − word == 2·nonword_sign·lex` and `(nonword+word)/2 == anchor`. These
+  are **anchor-level** responses in continuous-HG z units (0 = pooled pre-Cue
+  baseline), unlike the ~zero-centred contrast kernels. Caveats: with
+  `split_lex=True` (Decision) the lexical kernel comes from correct trials only,
+  and `up_logfreq` is mean-centred (response at mean word frequency). Iterates a
+  `WORD_NONWORD_PAIRS` table; skips pairs whose anchor/contrast is absent or
+  window-mismatched. Returns `name -> (data (n_ch,n_lags), times)` ready for the
+  derivative writer.
+
+### `sig.py` — per-electrode kernel significance
+Analogue of the lab's per-channel cluster-permutation (`time_perm_diff`) but on a
+GLM coefficient: lexicality labels are permuted, the rERP refit, each permutation
+yielding a null kernel (refit loop lives in the **driver**; this module holds the
+dataset-agnostic statistic).
+- **`cluster_vs_null(obs, null, times, p_thresh, cluster_alpha)`** — per-channel
+  cluster test of an observed target kernel vs the refit null (two-sided;
+  `_channel_clusters` = contiguous supra-threshold |z| runs, mass = Σ|z|).
+- **`cluster_vs_null_directional(obs, null, times, p_thresh, cluster_alpha)`** —
+  one-sided version (`_dir_channel_clusters` keyed by `sign`). Returns per-channel
+  mask + cluster p-value + list of significant electrodes.
+
+### `group.py` — group-level target-kernel test
+Pools per-subject target kernels across channels (or across subjects after
+per-subject channel averaging) and runs a **one-sample sign-flip
+cluster-permutation test vs 0** over the lag axis — the correct exchangeability
+for a vs-0 test. Cluster mass = Σ|t| over contiguous supra-threshold lags; cluster
+p compares observed mass to the permuted max-cluster-mass null (family-wise over
+lags).
+- **`pool_channels(kernels_by_subject)`** → `(n_total_ch, n_lags)`;
+  **`average_subjects(...)`** → `(n_subjects, n_lags)`;
+  **`sign_flip_cluster(data, times, n_perm, p_thresh, seed)`**;
+  **`group_target_test(kernels_by_subject, times, level)`** dispatches by
+  `level` ∈ channel/subject.
+
+---
+
+## `decoding` — task-agnostic decoders
+
+### `decoder.py` — within-domain CV permutation decoding
+Cross-validated permutation decoding with optional spatial-pattern extraction.
+- **`decode_permutation_scores(X, y, cv, decoder, n_jobs, n_permutations, scoring,
+  random_state, use_pattern)`** — `use_pattern=False` reproduces the original
+  accuracy-based `(obs_scores, perm_scores, p_value)`; `use_pattern=True`
+  additionally extracts spatial **patterns** via `mne.decoding.get_coef(...,
+  'patterns_', inverse_transform=True)` on the observed (non-permuted) folds only
+  (needs the pipeline's linear model wrapped in `LinearModel`). Pattern
+  significance is meant to be assessed downstream by cross-fold t-test + cluster
+  correction, not by permutation. Helpers: `feature_mixup` (per-feature NaN
+  interpolation via mixup), `sample_fold`, `decode_cv`, `cv_accuracy_resolved`
+  (mean CV accuracy per sliding window).
+- **1-D cluster corrections:** `permutation_cluster_1d(obs, perm, p_thresh,
+  cluster_alpha, tails)` (cluster correction over time from a label-permutation
+  null) and the sign-flip family: `_generate_sign_flips`, `sign_flip_test`,
+  `sign_flip_cluster_1d`.
+
+### `cross_decoder.py` — direct cross-domain decoding
+For source/target domains that **share the same electrode channels** (e.g.
+perception vs production of one electrode group) — **no CCA alignment**.
+- **`DirectCrossDecoder(estimator, random_state)`** — `fit(X1,y1,X2,y2)` trains on
+  source, `predict(X2)` / `score(X,y)` evaluate on target.
+- **`load_roi_pair_with_intersection(...)`** — load two ROIs/phases and align by
+  **intersecting channel names**.
+- **`direct_cross_domain_permutation_scores(...)`** — whole-window cross-domain
+  permutation test.
+- **`direct_cross_domain_resolved_permutation_scores(...)`** — time-resolved
+  (sliding-window) cross-domain decoding with permutation testing + **FDR**.
+- **`direct_cross_domain_generalized_permutation_scores(...)`** — temporal
+  generalization (train-time × test-time grid). On `feat/sca` this uses FDR; on
+  **[branch: fix/cross-decoding-cluster]** it is replaced by a **2D
+  cluster-permutation test with a MASS statistic**:
+  - Per (t_train,t_test) cell, standardise the observed mean accuracy against its
+    empirical permutation null → `z_obs` (robust to the exact chance level under
+    class imbalance); same for each permutation → `z_perm`.
+  - Cluster-forming: cells with `z > z_crit` where
+    `z_crit = norm.ppf(1 − cluster_forming_p)` (one-sided, greater-is-better);
+    contiguous cells grouped via `scipy.ndimage.label`; **mass = Σ z** over the
+    cluster.
+  - Cluster p = rank of observed cluster mass in the **null max-cluster-mass**
+    distribution `(Σ[null_max ≥ mass] + 1)/(P+1)`; cells not in a suprathreshold
+    cluster get p=1.0. NaN (out-of-bounds train/test) cells excluded via a `valid`
+    mask.
+  - **Why mass not extent:** the sliding windows overlap heavily (strongly
+    autocorrelated map), so weak-above-chance cells form large blobs; an extent
+    (cell-count) statistic flags the whole blob, whereas mass weights each cell by
+    effect strength. Params `cluster_forming_p` (default 0.05; lower → more focal)
+    and `cluster_alpha` (default 0.05). Returns `obs_scores (Ttr,Tte,folds)`,
+    `perm_scores (Ttr,Tte,perm,folds)`, `pvals_corrected (Ttr,Tte)` — cluster-level
+    (whole-cluster) p-values, which do **not** license per-cell/extent claims
+    (Sassenhagen & Draschkow 2019). Permutation estimators are pre-fit once per
+    train-time and reused across test-times for speed.
+
+### `parc_utils.py` — decoding ROI construction
+Collapses a2009s `gross_label` rows into decoding ROIs.
+- **`process_parc(parc, y_threshold, scheme)`** — `scheme='fine'` (default:
+  SMC = PrG+PoG+Subcentral; INS split into AIC/PIC by coordinate + sub-label via
+  `_apply_aic_pic_split`) or `scheme='coarse_lobe'` (lobe-level; temporal labels
+  stay individual STG/HG/STS/MTG/ITG/TP, rest collapse to Frontal/Parietal/
+  Occipital/SMC/INS/Cingulate, non-cortical/MTL → `DROP`).
+- **`hemi_groups(roi, hemi_mode)`** / **`hemi_label(roi, hemi)`** — hemisphere
+  groups + the BIDS subject token for a `(roi,hemi)` group.
+
+---
+
+## `decomposition` — latent-factor math
+
+All modules follow the same **"`run_*` returns raw numpy + a diagnostics dict, no
+I/O"** shape and are dataset-agnostic; drivers own loading/saving. Non-linear
+deps are imported lazily.
+
+- **`nmf.py`** — classical NMF. `run_nmf(V, k, max_iter, random_state, init)` plus
+  non-negativity handling: `normalize_channels` (per-channel z-score across time),
+  `truncate_negatives`, `shift_to_nonneg(V, percentile, …)`, and
+  `compute_reconstruction_error` (relative Frobenius). Canonical copies of helpers
+  that had drifted across several driver scripts (numerically identical).
+- **`semi_nmf.py`** — Semi-NMF (Ding, Li & Jordan 2010): `V ≈ WH` with `W ≥ 0` and
+  **H real-valued** (represents below-baseline deflections without NMF's
+  negative-handling). `run_semi_nmf(V, k, max_iter, tol, random_state, eps,
+  verbose)` via k-means init of W (`_init_W_kmeans`) + closed-form ridge H-solve
+  (`_solve_H`, `_split_pos_neg`).
+- **`sca.py`** — Sparse Component Analysis, thin wrapper over glaserlab/sca (Zimnik
+  et al., *Neuron* 2026). Factorizes time-major `X (n_time,n_neurons)` as
+  `X ≈ (XU+b_u)V + b_v` with an L1 penalty on the latent `Z=XU+b_u` (temporal
+  sparsity), an orthogonality **penalty** on loadings `V` (`orth=False`), each row
+  of `V` unit-norm. **Signed input accepted natively** — no pos/neg split or
+  shift-to-nonneg, unlike NMF. `run_sca(X, k, lam_sparse, lam_orthog, n_epochs, lr,
+  orth, init, random_state, sample_weight, verbose)`. `torch`/`geotorch`/`sca` are
+  imported lazily (dedicated `sca_test` env, not in pyproject).
+- **`tca.py`** — Tensor CP/PARAFAC via tensorly. `run_tca(tensor, rank, n_iter_max,
+  random_state, normalize_factors)` on a 3-way tensor.
+- **`dpca.py`** — demixed PCA (`dPCA` package, lazy). `run_dpca(X, trialX,
+  n_components, labels, regularizer)` (default `labels='cdt'`) and
+  `compute_explained_variance(dpca_model, X)` (total + per-marginalization).
+
+---
+
+## `data` — packaged atlas resources
+`FreeSurferColorLUT.txt` and `a2009s.csv` (Destrieux label ↔ gross-label table),
+declared as package data in `pyproject.toml` and read via `importlib.resources`
+by `parcellation.py` / `decoding.parc_utils`.
+
+---
+
+## Pipeline flow (how it composes)
+
+```
+raw iEEG (BIDS)
+  └─ preprocess.denoise ─────────────► derivatives/clean  (EDF, channels.tsv marks)
+       ├─ preprocess.apply_eeg        (Contract A: late EEG drop)
+       └─ preprocess.apply_muscle     (Contract B: muscle marks)
+  └─ preprocess.save_bipolar_derivative ► desc-bipolar derivative
+  └─ preprocess.parcellation ────────► per-electrode a2009s ROI labels ─┐
+                                                                        │ (decoding.parc_utils
+                                                                        │  builds ROI groups)
+clean/bipolar
+  ├─ EPOCHED path
+  │    └─ preprocess.epoching.save_epochs_and_bands ► epoch(raw)/(band)/(power)
+  │         ├─ lexicon.up_alignment.cut_up_aligned_epochs   (UP/DP re-alignment)
+  │         └─ preprocess.tfr ► tfr(power)  (full-freq scaleogram)
+  │    └─► stats.hga (trial outlier removal + windowed cluster w/ extent)  ► HGA maps
+  │    └─► decoding.decoder / cross_decoder                                ► decoding maps
+  │    └─► decomposition.{nmf,semi_nmf,sca,tca,dpca}                       ► latent factors
+  └─ CONTINUOUS path (rERP)
+       rerp.io.load_continuous_hg + baseline_normalize
+       └─ rerp.design (trial table, anchors, events/covariates, FIR, VIF gate)
+       └─ rerp.fit.fit_rerp[_ridge]  ► up_lex / off_lex kernels
+       └─ rerp.readout  (per-channel metrics; word/nonword reconstruction [branch])
+       └─ rerp.sig      (per-electrode significance vs refit null)
+       └─ rerp.group    (group sign-flip cluster test on target kernels)
+
+stim.* / lexicon.{arpabet_features,token_sets}  [branch]  ── confound audit that
+    gates any lexicality claim before it is attributed to the neural signal.
+```
+
+**Config injection:** every dataset-specific value (paths, `input_task` vs
+`output_task`, subject sets, referencing choice, bands, stimulus CSVs, annotation
+dirs) flows in through `dataset.toml` → `config.DatasetConfig` in the driver, and
+is handed to kernel functions as explicit arguments. No dataset constant lives in
+the kernel.
