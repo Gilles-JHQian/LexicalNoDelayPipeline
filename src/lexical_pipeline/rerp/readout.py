@@ -15,6 +15,61 @@ import pandas as pd
 logger = logging.getLogger(__name__)
 
 
+# (anchor kernel, lexical-contrast kernel, word name, nonword name)
+WORD_NONWORD_PAIRS = (("UP", "up_lex", "up_word", "up_nonword"),
+                      ("Offset", "off_lex", "off_word", "off_nonword"))
+
+
+def word_nonword_kernels(evokeds, nonword_sign=+0.5):
+    """Reconstruct the per-condition word / nonword responses from anchor+contrast.
+
+    The design codes lexicality as ``lex_val = +nonword_sign`` (Nonword) /
+    ``-nonword_sign`` (Word) on the anchor's rows, so a trial's modelled response
+    at that anchor is ``beta_anchor + lex_val * beta_lex``. Hence::
+
+        <anchor>_nonword = anchor + nonword_sign * lex
+        <anchor>_word    = anchor - nonword_sign * lex
+
+    which satisfies ``nonword - word == 2*nonword_sign * lex`` (== the lexical
+    kernel itself at the default 0.5) and ``(nonword + word)/2 == anchor``.
+
+    Unlike the ~zero-centred contrast kernels these are ANCHOR-LEVEL responses:
+    they are in the same z units as the continuous HG (0 = the pooled pre-Cue
+    baseline), so they are typically large and mostly positive.
+
+    Two caveats worth carrying into interpretation:
+
+    * with ``split_lex=True`` (Decision) the lexical kernel is estimated from
+      response-CORRECT trials only, so the reconstruction is the *correct-trial*
+      word/nonword response (the anchor kernel itself still uses all trials);
+    * ``up_logfreq`` is mean-centred, so this is the response at mean word
+      frequency.
+
+    Parameters
+    ----------
+    evokeds : dict[str, mne.Evoked]   from :func:`rerp.fit.fit_rerp`.
+    nonword_sign : float              contrast value used for Nonword.
+
+    Returns
+    -------
+    dict[str, tuple[np.ndarray, np.ndarray]]
+        ``name -> (data (n_ch, n_lags), times)``, ready for the derivative
+        writer. Pairs whose anchor or contrast kernel is absent are skipped.
+    """
+    out = {}
+    for anchor, lex, wname, nwname in WORD_NONWORD_PAIRS:
+        if anchor not in evokeds or lex not in evokeds:
+            continue
+        a, l = evokeds[anchor], evokeds[lex]
+        if a.data.shape != l.data.shape:
+            logger.warning("word_nonword_kernels: %s %s window mismatch (%s vs %s); "
+                           "skipping", anchor, lex, a.data.shape, l.data.shape)
+            continue
+        out[wname] = (a.data - nonword_sign * l.data, a.times)
+        out[nwname] = (a.data + nonword_sign * l.data, a.times)
+    return out
+
+
 def _latency_metrics(data, times, window):
     """Per-channel peak/latency/area metrics of a kernel within ``window``.
 
