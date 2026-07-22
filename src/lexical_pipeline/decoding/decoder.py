@@ -633,3 +633,222 @@ def sign_flip_cluster_1d(fold_values, chance, p_thresh=0.05,
             mask[start:end] = True
 
     return mask, p_corrected
+
+
+# ---------------------------------------------------------------------------
+# Permutation-based pattern significance (label-permutation null)
+# ---------------------------------------------------------------------------
+#
+# Method aligned with the whole-window Haufe approach: extract the observed
+# spatial pattern, build a null distribution of patterns by re-fitting the same
+# pipeline on shuffled labels, and cluster-correct the observed pattern against
+# that null over channel x time.  Unlike the sign-flip / cross-fold t-test, this
+# tests the correct null (X independent of y) and re-runs the *entire* pipeline
+# (incl. any train-fold channel selection) under the null, so all nuisance
+# structure is matched between observed and permuted statistics.
+#
+# Implementation deliberately reuses the existing pipeline machinery
+# (``sample_fold`` feature-mixup NaN imputation, ``clone``, ``get_coef`` Haufe
+# extraction), so the observed patterns are identical to those returned by
+# ``decode_cv(..., use_pattern=True)``.
+
+def _cv_fold_patterns(X, y, cv, decoder):
+    """Per-fold Haufe patterns for one label vector.
+
+    Mirrors the observed pass of :func:`decode_cv` exactly (same ``sample_fold``
+    imputation and ``get_coef`` extraction), so callers get patterns comparable
+    to ``decode_cv(..., use_pattern=True)``.
+
+    Returns
+    -------
+    patterns : ndarray, shape (n_folds, n_channels, n_times)
+    """
+    splits = list(cv.split(X, y))
+    if not splits:
+        raise ValueError("CV splitter produced no splits")
+    patterns = []
+    for tr, te in splits:
+        dec = clone(decoder)
+        X_train, X_test, y_train, y_test = sample_fold(X, y, tr, te)
+        dec.fit(X_train, y_train)
+        patterns.append(get_coef(dec, "patterns_", inverse_transform=True))
+        del dec, X_train, X_test, y_train, y_test
+    return np.stack(patterns)
+
+
+def cv_mean_pattern(X, y, cv, decoder, random_state=42):
+    """Observed Haufe pattern averaged across CV folds.
+
+    Parameters
+    ----------
+    X : ndarray, shape (n_epochs, n_channels, n_times)
+    y : ndarray, shape (n_epochs,)
+    cv : cross-validation splitter
+    decoder : sklearn pipeline
+        Must wrap a linear model in ``LinearModel`` so ``get_coef`` works.
+    random_state : int
+        Accepted for signature parity; ``sample_fold`` seeds its own imputation.
+
+    Returns
+    -------
+    pattern : ndarray, shape (n_channels, n_times)
+        Cross-fold mean of the per-fold Haufe patterns.
+    """
+    return _cv_fold_patterns(X, y, cv, decoder).mean(axis=0)
+
+
+def wholewindow_pattern_null(X, y, cv, decoder, n_permutations=500, n_jobs=-1,
+                             random_state=42):
+    """Label-permutation null distribution of the cross-fold mean pattern.
+
+    Each permutation shuffles ``y`` once, re-runs the full CV (re-fitting the
+    whole pipeline on the shuffled labels), and averages the per-fold Haufe
+    patterns.  The observed statistic to compare against this null is
+    :func:`cv_mean_pattern` (or ``pattern_obs.mean(axis=0)`` from
+    :func:`decode_cv`).
+
+    Parameters
+    ----------
+    X, y, cv, decoder : see :func:`cv_mean_pattern`.
+    n_permutations : int
+        Number of label shuffles (default 500).
+    n_jobs : int
+        Parallel jobs across permutations.
+    random_state : int
+        Seed for the per-permutation shuffles (reproducible).
+
+    Returns
+    -------
+    perm_pattern : ndarray, shape (n_permutations, n_channels, n_times)
+    """
+    rng = np.random.RandomState(random_state)
+    seeds = rng.randint(0, 2**31 - 1, size=n_permutations)
+
+    def one_perm(seed):
+        r = np.random.RandomState(seed)
+        y_perm = y.copy()
+        r.shuffle(y_perm)
+        return _cv_fold_patterns(X, y_perm, cv, decoder).mean(axis=0)
+
+    perms = Parallel(n_jobs=n_jobs)(
+        delayed(one_perm)(s) for s in tqdm(seeds, desc="Pattern permutations")
+    )
+    return np.stack(perms)
+
+
+def cv_pattern_resolved(X, y, cv, decoder, win_starts, window_samples):
+    """Cross-fold mean Haufe pattern per sliding window for one label vector.
+
+    The time-resolved analogue of :func:`cv_accuracy_resolved`: pass a *shuffled*
+    ``y`` to obtain one draw from the per-window pattern null.  Reusing the same
+    shuffled ``y`` across all windows (as the caller does) keeps the null
+    consistent with the accuracy null built by ``cv_accuracy_resolved``.
+
+    Parameters
+    ----------
+    X : ndarray, shape (n_epochs, n_channels, n_times)
+    y : ndarray, shape (n_epochs,)
+    cv : cross-validation splitter
+    decoder : sklearn pipeline (must wrap ``LinearModel``)
+    win_starts : sequence[int]
+        Start sample index of each sliding window.
+    window_samples : int
+        Window length in samples.
+
+    Returns
+    -------
+    patterns : ndarray, shape (n_windows, n_channels, window_samples)
+    """
+    n_channels = X.shape[1]
+    out = np.empty((len(win_starts), n_channels, window_samples), dtype=float)
+    for t_idx, start in enumerate(win_starts):
+        Xw = X[..., start:start + window_samples]
+        out[t_idx] = _cv_fold_patterns(Xw, y, cv, decoder).mean(axis=0)
+    return out
+
+
+def pattern_ct_cluster_correction(pattern, perm_pattern, cluster_forming_p=0.10,
+                                  cluster_alpha=0.05, tails=2):
+    """Channel x time cluster correction of a pattern against a permutation null.
+
+    Standardises each ``(channel, time)`` point against the empirical
+    label-permutation null (``z = (obs - null_mean) / null_std``), groups
+    suprathreshold points into clusters, and compares each cluster's MASS
+    (``sum |z|``) to the null distribution of the maximum cluster mass built from
+    the permutations themselves.  Using mass (not extent) prevents a broad,
+    weakly-suprathreshold region from being flagged purely by area — the same
+    convention as :func:`permutation_cluster_1d` and the 2-D ``cross_decoder``
+    test.
+
+    Clusters are formed **along the time axis only**: channels in the pooled
+    cross-subject montage have no spatial adjacency, so points are never merged
+    across channels (that would depend on the arbitrary channel ordering).  The
+    channel dimension still enters family-wise error control through the global
+    maximum-mass null.
+
+    Parameters
+    ----------
+    pattern : ndarray, shape (n_channels, n_times)
+        Observed statistic (e.g. cross-fold mean Haufe pattern).
+    perm_pattern : ndarray, shape (n_permutations, n_channels, n_times)
+        Label-permutation null from :func:`wholewindow_pattern_null` /
+        :func:`cv_pattern_resolved`.
+    cluster_forming_p : float
+        Cluster-forming threshold (converted to a z-critical value).
+    cluster_alpha : float
+        Cluster-level significance threshold.
+    tails : {1, 2}
+        1 = one-tailed (H1: pattern > 0), 2 = two-tailed (default; pattern sign
+        is arbitrary under the null).
+
+    Returns
+    -------
+    mask : ndarray, shape (n_channels, n_times), dtype bool
+    p_values : ndarray, shape (n_channels, n_times)
+        Cluster-level (whole-cluster) p-values; points outside any suprathreshold
+        cluster are 1.0.
+    """
+    from scipy.ndimage import label as nd_label
+    from scipy.stats import norm
+
+    pattern = np.asarray(pattern, dtype=float)
+    perm_pattern = np.asarray(perm_pattern, dtype=float)
+    n_perm = perm_pattern.shape[0]
+
+    null_mean = perm_pattern.mean(axis=0)
+    null_std = np.maximum(perm_pattern.std(axis=0, ddof=1), 1e-12)
+    z_obs = (pattern - null_mean) / null_std
+    z_perm = (perm_pattern - null_mean[None]) / null_std[None]
+
+    z_crit = norm.ppf(1 - cluster_forming_p) if tails == 1 \
+        else norm.ppf(1 - cluster_forming_p / 2)
+
+    # Adjacency along time (axis=1) only; channels (axis=0) are never merged.
+    structure = np.array([[0, 0, 0], [1, 1, 1], [0, 0, 0]], dtype=int)
+
+    def _clusters(z):
+        sig = z > z_crit if tails == 1 else np.abs(z) > z_crit
+        labeled, n_cl = nd_label(sig, structure=structure)
+        comps, masses = [], []
+        for ci in range(1, n_cl + 1):
+            idx = labeled == ci
+            comps.append(idx)
+            masses.append(float(np.sum(np.abs(z[idx]))))
+        return comps, masses
+
+    obs_comps, obs_masses = _clusters(z_obs)
+
+    null_max = np.zeros(n_perm)
+    for p in range(n_perm):
+        _, masses = _clusters(z_perm[p])
+        null_max[p] = max(masses) if masses else 0.0
+
+    mask = np.zeros_like(pattern, dtype=bool)
+    p_values = np.ones_like(pattern, dtype=float)
+    for idx, mass in zip(obs_comps, obs_masses):
+        p_cl = (1.0 + np.sum(null_max >= mass)) / (n_perm + 1.0)
+        p_values[idx] = p_cl
+        if p_cl <= cluster_alpha:
+            mask[idx] = True
+
+    return mask, p_values
