@@ -2,6 +2,106 @@
 
 All notable changes to the `lexical_pipeline` kernel. Newest first.
 
+## 2026-07-25 — sliceTCA decomposition (`feat/slicetca`)
+
+### Added
+- **`decomposition.slice_tca`** — sliceTCA (Pellegrino, Stein & Cayco-Gajic, *Nat Neuro*
+  2024) over the **Aaronearlerichardson fork** of `arthur-pe/slicetca`, pinned at
+  `73c5561` (the fork is a PyTorch-Lightning rewrite; its README, `documentation.md`
+  and `tests/` are stale — they document a `.fit()` method that no longer exists).
+  `run_slice_tca(data, ranks, ...) -> (vectors, slices, info)` and
+  `run_slice_tca_grid_search(data, max_ranks, ...) -> (loss_grid, seed_grid, info)`.
+  `vectors[i]` is `(ranks[i], data.shape[i])`, `slices[i]` is `(ranks[i], *other axes)`;
+  `ranks[i]` counts the components whose **leading vector** lives on axis `i`.
+
+  This is the first decomposition in the kernel that models a **trial axis**: every
+  other one factorizes a trial-averaged `(electrode, time)` matrix. `ranks=(0,R,0)` is
+  exactly a rank-R factorization of the electrode-major unfolding, so the electrode-
+  slicing family is the trial-resolved generalization of `nmf`/`semi_nmf`/`sca`, while
+  the trial- and time-slicing families capture covariability a subspace cannot represent.
+
+  Seven upstream hazards are handled inside the wrapper rather than left to callers:
+  - **`mask=None` disables ALL masking**, including upstream's own block-CV split:
+    `model.set_loss` only tests `mask is not None`, and the `None` branch's
+    `loss_fn_no_mask` ignores its mask argument, so `val_loss` silently becomes
+    `train_loss` and early stopping monitors a quantity that is not held out. We always
+    synthesize `np.isfinite(data)` and pass an explicit tensor.
+  - `Trainer` receives no `logger=` from upstream, so a `lightning_logs/` tree gets
+    written into the CWD (= the BIDS root under sbatch `--chdir`). We force `logger=False`.
+  - `min_iter` is BOTH `min_epochs` and the `EarlyStopping` patience; upstream's default
+    of 10 stops on the first short plateau. Default raised to 200.
+  - The block-CV buffer zones drop ~75% of entries from the training mask at upstream's
+    `n_folds=5`; default raised to 10 (~50%).
+  - `model.explained_variance` returns the UNEXPLAINED fraction and clamps `out>1` to
+    `1/out`; masked R² (centered and uncentered), per-partition R² and leave-one-out
+    per-component R² drops are computed here instead.
+  - `get_components(detach=...)` has inverted semantics, so `numpy=True` is always used.
+    `invariance()` forwards one `**kwargs` to two functions, one of which has no
+    catch-all, so only the safe kwarg intersection is passed — and it is rejected
+    outright under `positive=True`, where the linear transforms do not commute with the
+    `torch.abs` positivity map.
+  - `max_ranks` is INCLUSIVE upstream; that semantics is preserved and documented rather
+    than silently normalized. An all-zero `min_ranks` grid is rejected (upstream raises
+    `UnboundLocalError` at the all-zero point), and `processes_sample` is not exposed
+    (upstream's "parallel" sample loop is a serial `map`). Reserved keywords that upstream
+    already supplies to `decompose`/`Trainer` are rejected with an actionable message
+    instead of an opaque duplicate-keyword `TypeError` from deep inside Lightning —
+    `progress_bar` was a live instance of this (`decompose_mp` already passes it).
+  - **The returned model is the LAST iterate, not the best.** Upstream sets
+    `enable_checkpointing=False` and Lightning's `EarlyStopping` does not restore best
+    weights, so with patience `min_iter` the fit stops `min_iter` epochs *after* the
+    optimum and keeps the worse weights. Measured on a real (120, 60, 60) block with
+    `positive=False`: at `learning_rate=5e-3` the returned model is ~7.7% worse than its
+    own best epoch. Documented, and `info['losses']` is returned so callers can check for
+    a rising tail. (The `positive=True` fit on the full (332, 795, 161) tensor was
+    monotone-decreasing at the same rate, so this bites the unconstrained regime.)
+  - **The unconstrained objective can diverge at the upstream default rate.** It is
+    scale-degenerate; on that same block `learning_rate=3e-2` ends at `r2 = -38`. A
+    diverged fit then killed `invariance` inside `torch.linalg.svd` with a misleading
+    "input matrix contained non-finite values". The wrapper now checks the fitted factors
+    are finite both before and after the invariance step and raises a message naming the
+    real cause.
+  - **A zero-rank family makes the normalizing L2 invariance objectives produce NaN on
+    the FIRST step.** `construct_per_type` emits an all-zero tensor for a rank-0 family
+    (its component list is a truthy 2-element list, but the rank loop never runs), and
+    `orthogonality_component_type_wise` divides by `sqrt(sum(T**2))` per family — so
+    0/0 → NaN → every parameter NaN after one optimizer step, surfacing later as that same
+    opaque `LinAlgError`. Verified: `ranks=(2,2,0)` is NaN after one iteration at every
+    learning rate, `ranks=(2,2,1)` is fine. This matters because the natural production
+    setting `ranks=(3,3,0)` has a zero-rank family. `run_slice_tca` now rejects
+    `invariance_L2 in {orthogonality, orthogonality_along_dim,
+    l2_orthogonality_along_dim}` when any rank is 0 and points at `'L2'`, which is
+    verified to preserve the reconstruction (components move by ~9.5 while R² is
+    unchanged to 1e-10).
+  - **Upstream's early-convergence break crashes when `progress_bar=False`.** Both
+    `sgd_invariance` and `within_invariance` call `iterator.set_description(...)` on the
+    convergence branch without guarding on `progress_bar`, and with `progress_bar=False`
+    `iterator` is a plain `range` → `AttributeError`. We pass `min_std=0.0` so the branch
+    is unreachable (std is never < 0); the cost is that the invariance loop always runs
+    its full `invariance_max_iter`.
+
+### Fixed
+- `run_slice_tca` returned **live views** into the fitted model's parameters, not copies:
+  `get_components(numpy=True)` ends in `Tensor.numpy()`, which shares storage. The
+  `info['components_preinvariance']` "snapshot" therefore mutated in lockstep with the
+  invariance step and always compared equal to the post-invariance components, making the
+  "invariance preserves the reconstruction" property untestable (it read 0 == 0). Both the
+  snapshot and the returned `vectors`/`slices` are now real copies.
+  Data is cast to float32 (upstream inherits `data.dtype`, defaults the model to float64,
+  and switches to a Poisson likelihood on integer input); size-1 axes are rejected
+  (`_batch_loss` calls `.squeeze()`). All argument validation runs *before* the lazy
+  import, so shape/rank mistakes are diagnosable outside the `slicetca_test` env.
+
+### Dependencies
+- `torch` + `lightning` + `numba` + `slicetca` are imported lazily and are NOT added to
+  pyproject (ARCHITECTURE.md §install). They live only in the `slicetca_test` conda env
+  (clone of `sca_test` + `lightning==2.6.5` + editable `slicetca` at `73c5561`).
+  `numba` is a hard import-time dependency of `slicetca` that its `setup.py` does not
+  declare: `slicetca/run/__init__.py` lists `'dtw'` in `__all__` without importing it,
+  so `from .run import *` force-imports `slicetca.run.dtw` → `from numba import cuda`.
+  The lazy import is therefore REQUIRED, not stylistic — `import slicetca` also drags in
+  matplotlib and lightning.
+
 ## 2026-07-25 — unified windowed permutation engine (`feat/unify-windowed-permutation`)
 
 ### Added
