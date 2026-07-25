@@ -852,3 +852,188 @@ def pattern_ct_cluster_correction(pattern, perm_pattern, cluster_forming_p=0.10,
             mask[idx] = True
 
     return mask, p_values
+
+
+# ---------------------------------------------------------------------------
+# Unified windowed permutation decoding (accuracy + pattern, one batch)
+# ---------------------------------------------------------------------------
+#
+# Single entry point shared by the whole-window and sliding-window drivers.  A
+# whole-window analysis is just the special case of one full-width window
+# (``win_starts=[0]``, ``window_samples=n_times``).
+#
+# Accuracy significance is ALWAYS permutation-based (shuffle all labels, re-run
+# the whole CV; Ojala & Garriga 2010 / Combrisson & Jerbi 2015).  Pattern
+# significance is selectable via ``pattern_inference``:
+#   - "permutation" (default): the SAME shuffled labels used for accuracy also
+#     yield a cv-mean pattern per permutation, so accuracy and the pattern null
+#     come from the *same re-fits* (no second permutation pass); the observed
+#     pattern is cluster-corrected over channel x time against that null.
+#   - "signflip": the permutation batch computes accuracy only; the pattern is
+#     tested with the cross-fold sign-flip test on the observed per-fold patterns.
+
+def _cv_one_window(Xw, y, cv, decoder, scorer, want_pattern):
+    """Per-fold accuracy (and optionally pattern) for a single window.
+
+    Mirrors ``decode_cv``'s observed pass (same ``sample_fold`` imputation and
+    ``get_coef`` extraction) so results are identical to the existing paths.
+
+    Returns
+    -------
+    acc : ndarray, shape (n_folds,)
+    pat : ndarray, shape (n_folds, n_channels, window_samples) or None
+    """
+    splits = list(cv.split(Xw, y))
+    if not splits:
+        raise ValueError("CV splitter produced no splits")
+    accs, pats = [], ([] if want_pattern else None)
+    for tr, te in splits:
+        dec = clone(decoder)
+        X_train, X_test, y_train, y_test = sample_fold(Xw, y, tr, te)
+        dec.fit(X_train, y_train)
+        accs.append(scorer(dec, X_test, y_test))
+        if want_pattern:
+            pats.append(get_coef(dec, "patterns_", inverse_transform=True))
+        del dec, X_train, X_test, y_train, y_test
+    return np.asarray(accs), (np.stack(pats) if want_pattern else None)
+
+
+def decode_windowed_permutation(
+    X, y, cv, decoder, win_starts, window_samples, *,
+    n_permutations=200, n_jobs=-1, scoring="accuracy",
+    use_pattern=True, pattern_inference="permutation",
+    cluster_forming_p=0.10, cluster_alpha=0.05,
+    acc_cluster_forming_p=0.05, acc_cluster_alpha=0.05, acc_tails=1,
+    random_state=42,
+):
+    """Unified permutation decoding over one or more sliding windows.
+
+    Runs a single observed CV pass and a single label-permutation batch, then
+    derives accuracy and (optionally) pattern significance from them.  Both the
+    whole-window and sliding-window drivers call this: pass a single full-width
+    window (``win_starts=[0]``, ``window_samples=X.shape[-1]``) for whole-window.
+
+    Parameters
+    ----------
+    X : ndarray, shape (n_epochs, n_channels, n_times)
+    y : ndarray, shape (n_epochs,)
+    cv : cross-validation splitter
+    decoder : sklearn pipeline
+        Must wrap a linear model in ``LinearModel`` when ``use_pattern`` is True.
+    win_starts : sequence[int]
+        Start sample index of each window.
+    window_samples : int
+        Window length in samples.
+    n_permutations : int
+        Number of whole-label shuffles for the null (default 200).
+    n_jobs : int
+        Parallel jobs (observed windows and permutations run in parallel phases).
+    scoring : str
+        sklearn scorer name (default "accuracy").
+    use_pattern : bool
+        Extract spatial patterns and test their significance (default True).
+    pattern_inference : {"permutation", "signflip"}
+        Pattern significance method (default "permutation").  Ignored when
+        ``use_pattern`` is False.
+    cluster_forming_p, cluster_alpha : float
+        Channel x time cluster thresholds for the pattern permutation test.
+    acc_cluster_forming_p, acc_cluster_alpha, acc_tails : float, float, int
+        1-D (time) cluster thresholds for accuracy (only when > 1 window).
+    random_state : int
+        Seed for the shuffled labels.
+
+    Returns
+    -------
+    dict with keys:
+        accuracies    : (n_folds, n_windows) observed per-fold accuracy
+        acc_p_value   : float, global permutation p-value on the mean accuracy
+                        (the natural whole-window statistic; well-defined for any
+                        number of windows)
+        acc_mask      : (n_windows,) bool          [only when n_windows > 1]
+        acc_p_corrected : (n_windows,) float       [only when n_windows > 1]
+        pattern_obs   : (n_folds, n_windows, n_channels, window_samples)  [use_pattern]
+        pattern_mask  : (n_windows, n_channels, window_samples) bool       [use_pattern]
+        pattern_pvalue: (n_windows, n_channels, window_samples) float      [use_pattern]
+    """
+    if pattern_inference not in ("permutation", "signflip"):
+        raise ValueError(
+            f"pattern_inference must be 'permutation' or 'signflip', "
+            f"got {pattern_inference!r}"
+        )
+    scorer = get_scorer(scoring)
+    win_starts = list(win_starts)
+    n_windows = len(win_starts)
+    n_channels = X.shape[1]
+    want_perm_pattern = use_pattern and pattern_inference == "permutation"
+
+    # ---- observed pass (per-fold accuracy + pattern), parallel over windows ----
+    obs = Parallel(n_jobs=n_jobs)(
+        delayed(_cv_one_window)(
+            X[..., s:s + window_samples], y, cv, decoder, scorer, use_pattern
+        )
+        for s in win_starts
+    )
+    acc_folds = np.stack([a for a, _ in obs], axis=1)          # (F, W)
+    pat_folds = (np.stack([p for _, p in obs], axis=1)          # (F, W, C, win)
+                 if use_pattern else None)
+
+    # ---- one permutation batch (shared shuffles for accuracy + pattern) ----
+    rng = np.random.RandomState(random_state)
+    perm_labels = [rng.permutation(y) for _ in range(n_permutations)]
+
+    def _one_perm(y_perm):
+        accs = np.empty(n_windows)
+        pats = np.empty((n_windows, n_channels, window_samples)) \
+            if want_perm_pattern else None
+        for t_idx, s in enumerate(win_starts):
+            a, p = _cv_one_window(
+                X[..., s:s + window_samples], y_perm, cv, decoder, scorer,
+                want_perm_pattern,
+            )
+            accs[t_idx] = a.mean()
+            if want_perm_pattern:
+                pats[t_idx] = p.mean(axis=0)
+        return accs, pats
+
+    perm = Parallel(n_jobs=n_jobs)(delayed(_one_perm)(yp) for yp in perm_labels)
+    perm_acc = np.stack([a for a, _ in perm])                  # (P, W)
+    perm_pattern = (np.stack([p for _, p in perm])             # (P, W, C, win)
+                    if want_perm_pattern else None)
+
+    out = {"accuracies": acc_folds}
+
+    # ---- accuracy significance (always permutation) ----
+    obs_acc = acc_folds.mean(axis=0)                           # (W,)
+    out["acc_p_value"] = float(
+        (1.0 + np.sum(perm_acc.mean(axis=1) >= obs_acc.mean()))
+        / (n_permutations + 1.0)
+    )
+    if n_windows > 1:
+        acc_mask, acc_p_corrected = permutation_cluster_1d(
+            obs_acc, perm_acc, p_thresh=acc_cluster_forming_p,
+            cluster_alpha=acc_cluster_alpha, tails=acc_tails,
+        )
+        out["acc_mask"] = acc_mask
+        out["acc_p_corrected"] = acc_p_corrected
+
+    # ---- pattern significance (permutation or sign-flip) ----
+    if use_pattern:
+        out["pattern_obs"] = pat_folds
+        pattern_pvalue = np.ones((n_windows, n_channels, window_samples))
+        pattern_mask = np.zeros((n_windows, n_channels, window_samples), dtype=bool)
+        for t_idx in range(n_windows):
+            if pattern_inference == "permutation":
+                m, pv = pattern_ct_cluster_correction(
+                    pat_folds[:, t_idx].mean(axis=0), perm_pattern[:, t_idx],
+                    cluster_forming_p=cluster_forming_p,
+                    cluster_alpha=cluster_alpha, tails=2,
+                )
+            else:  # signflip
+                pv = sign_flip_test(pat_folds[:, t_idx], chance=0.0, tails=2)
+                m = pv <= cluster_alpha
+            pattern_pvalue[t_idx] = pv
+            pattern_mask[t_idx] = m
+        out["pattern_pvalue"] = pattern_pvalue
+        out["pattern_mask"] = pattern_mask
+
+    return out
