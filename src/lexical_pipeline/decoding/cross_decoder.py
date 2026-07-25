@@ -29,7 +29,7 @@ import os
 import h5py
 from mne_bids import BIDSPath
 
-from .decoder import feature_mixup
+from .decoder import feature_mixup, permutation_cluster_1d
 
 logging.basicConfig(
     level=logging.INFO,
@@ -442,7 +442,7 @@ def direct_cross_domain_resolved_permutation_scores(
     tmin: float = 0,
     tmax: float = 0.5,
 ):
-    """Time-resolved cross-domain decoding without CCA, with permutation testing and FDR.
+    """Time-resolved cross-domain decoding without CCA, with a 1-D cluster permutation test.
 
     For each CV fold, this function:
     - Slides a window over the temporal axis [tmin, tmax] with length ``window`` and step ``step``.
@@ -450,8 +450,10 @@ def direct_cross_domain_resolved_permutation_scores(
     - Builds a permutation baseline by shuffling y1 in the training split ``n_permutations`` times.
 
     After all folds finish, observed fold scores and permuted fold scores are averaged across folds
-    to obtain per-time observed statistics and the corresponding permutation distribution. Per-time
-    one-sided p-values are computed and corrected using FDR-BH.
+    to obtain per-time observed statistics and the corresponding permutation distribution. Each time
+    point is standardised against its empirical permutation null and suprathreshold runs are grouped
+    into clusters whose MASS is tested against the null of the maximum cluster mass
+    (``permutation_cluster_1d``), so every decoding path uses cluster correction rather than FDR.
 
     Parameters
     ----------
@@ -486,11 +488,10 @@ def direct_cross_domain_resolved_permutation_scores(
         Observed accuracy (or other ``scoring``) per time window per fold.
     perm_scores : ndarray, shape (T, n_permutations, n_folds)
         Permutation baseline scores per time window, permutation, and fold.
-    pvals_fdr : ndarray, shape (T,)
-        FDR-BH corrected per-time p-values (one-sided; greater-is-better).
+    pvals_corrected : ndarray, shape (T,)
+        Cluster-corrected (whole-cluster) per-time p-values (one-sided;
+        greater-is-better). Time points outside any suprathreshold cluster are 1.0.
     """
-    from statsmodels.stats.multitest import multipletests
-    
     scorer = get_scorer(scoring)
     splits = list(cv.split(X1, y1))
     if len(splits) == 0:
@@ -547,10 +548,15 @@ def direct_cross_domain_resolved_permutation_scores(
     observed_t = obs_scores.mean(axis=1)     # (T,)
     perm_t = perm_scores.mean(axis=2)        # (T, n_perm)
 
-    pvals_pt = ((perm_t >= observed_t[:, None]).sum(axis=1) + 1) / (perm_t.shape[1] + 1)
-    _, pvals_fdr, _, _ = multipletests(pvals_pt, alpha=0.05, method='fdr_bh')
+    # 1-D (time) cluster-based permutation correction, replacing the previous
+    # per-time FDR-BH so all decoding paths use cluster correction. Standardises
+    # each time point against its empirical permutation null and tests cluster
+    # MASS against the null of the maximum cluster mass (one-sided).
+    _, pvals_corrected = permutation_cluster_1d(
+        observed_t, perm_t.T, p_thresh=0.05, cluster_alpha=0.05, tails=1,
+    )
 
-    return obs_scores, perm_scores, pvals_fdr
+    return obs_scores, perm_scores, pvals_corrected
 
 
 def direct_cross_domain_generalized_permutation_scores(
