@@ -16,8 +16,9 @@ Install is editable and offline on the HPC conda env: runtime deps
 (numpy/pandas/scipy/scikit-learn/mne/mne-bids/h5py/tqdm/tensorly + CoganLab
 `ieeg`) come from the per-dataset env, so
 `pip install -e . --no-deps --no-build-isolation`. Optional heavy deps
-(`dPCA`, `torch`/`geotorch`/`sca`) are imported **lazily** inside their one
-module so importing the package in the normal env stays cheap.
+(`dPCA`, `torch`/`geotorch`/`sca`, `torch`/`lightning`/`numba`/`slicetca`) are
+imported **lazily** inside their one module so importing the package in the
+normal env stays cheap.
 
 > **Branch note (read-only).** This doc describes the union of the current
 > `feat/sca` branch **plus** three unmerged topic branches whose additions are
@@ -75,6 +76,7 @@ src/lexical_pipeline/
     nmf.py                          Classical NMF + non-negativity handling
     semi_nmf.py                     Semi-NMF (W>=0, H real) via k-means init + closed-form H
     sca.py                          Sparse Component Analysis (glaserlab/sca; torch, lazy)
+    slice_tca.py                    sliceTCA on (trial,elec,time) tensors (Richardson fork; torch+lightning, lazy)
     tca.py                          Tensor CP/PARAFAC (tensorly)
     dpca.py                         demixed PCA (dPCA package, lazy)
 
@@ -531,6 +533,32 @@ deps are imported lazily.
   shift-to-nonneg, unlike NMF. `run_sca(X, k, lam_sparse, lam_orthog, n_epochs, lr,
   orth, init, random_state, sample_weight, verbose)`. `torch`/`geotorch`/`sca` are
   imported lazily (dedicated `sca_test` env, not in pyproject).
+- **`slice_tca.py`** — sliceTCA (Pellegrino, Stein & Cayco-Gajic, *Nat Neuro* 2024),
+  thin wrapper over the **Aaronearlerichardson fork** of `arthur-pe/slicetca` (the
+  fork is a PyTorch-Lightning rewrite; its README/`documentation.md`/`tests/` are
+  stale). Decomposes a trial-resolved tensor `X (n_trial,n_elec,n_time)` into three
+  families of terms — trial-slicing `a_r[t]·A_r[n,k]`, electrode-slicing
+  `b_r[n]·B_r[t,k]`, time-slicing `c_r[k]·C_r[t,n]` — where `ranks[i]` counts the
+  components whose **leading vector** lives on axis `i`. `ranks=(0,R,0)` reduces
+  **exactly** to a rank-R factorization of the electrode-major unfolding, i.e. the
+  trial-resolved generalization of `nmf`/`sca`; CP/PARAFAC (`tca.py`) is the case
+  where every slice is itself rank-1.
+  `run_slice_tca(data, ranks, positive, initialization, learning_rate, max_iter,
+  min_iter, n_folds, blocklength, weight_decay, batch_prop, min_std, invariance_L2,
+  invariance_L3, invariance_max_iter, invariance_lr, device, deterministic,
+  trainer_kwargs, random_state, mask, verbose)` → `(vectors, slices, info)`, two
+  axis-indexed lists plus masked R² and per-component diagnostics.
+  `run_slice_tca_grid_search(data, max_ranks, min_ranks, ...)` →
+  `(loss_grid, seed_grid, info)` wraps upstream's block-held-out rank grid
+  (`max_ranks` is **inclusive**). Upstream hazards absorbed here: **a mask is
+  always synthesized and passed** (with `mask=None` upstream silently disables ALL
+  masking, including its own CV split, so `val_loss` becomes `train_loss`);
+  `logger=False` is forced into the Lightning `Trainer` (it would otherwise write
+  `lightning_logs/` into the CWD); `min_iter` defaults to 200 and `n_folds` to 10
+  (upstream's 10/5 stop almost immediately / discard ~75% of training entries);
+  and the model's `explained_variance` is **not** used (it is misnamed and returns
+  the *unexplained* fraction). `torch`/`lightning`/`numba`/`slicetca` are imported
+  lazily (dedicated `slicetca_test` env, not in pyproject).
 - **`tca.py`** — Tensor CP/PARAFAC via tensorly. `run_tca(tensor, rank, n_iter_max,
   random_state, normalize_factors)` on a 3-way tensor.
 - **`dpca.py`** — demixed PCA (`dPCA` package, lazy). `run_dpca(X, trialX,
@@ -564,7 +592,7 @@ clean/bipolar
   │         └─ preprocess.tfr ► tfr(power)  (full-freq scaleogram)
   │    └─► stats.hga (trial outlier removal + windowed cluster w/ extent)  ► HGA maps
   │    └─► decoding.decoder / cross_decoder                                ► decoding maps
-  │    └─► decomposition.{nmf,semi_nmf,sca,tca,dpca}                       ► latent factors
+  │    └─► decomposition.{nmf,semi_nmf,sca,slice_tca,tca,dpca}             ► latent factors
   └─ CONTINUOUS path (rERP)
        rerp.io.load_continuous_hg + baseline_normalize
        └─ rerp.design (trial table, anchors, events/covariates, FIR, VIF gate)
