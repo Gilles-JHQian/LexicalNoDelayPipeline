@@ -42,7 +42,7 @@ src/lexical_pipeline/
     apply_eeg.py                    Contract A: drop late-found EEG channels from clean
     apply_muscle.py                 Contract B: mark manually-flagged muscle channels in clean
     save_bipolar_derivative.py      Build a desc-bipolar derivative (adjacent within-shank pairs)
-    parcellation.py                 Electrode coords -> a2009s atlas ROI labels (tkRAS->voxel sphere vote)
+    parcellation.py                 Electrode coords -> a2009s atlas ROI labels (tkRAS->voxel; center or sphere vote)
     preproc_utils.py                Shared tsv/outlier/eeg/muscle helpers for the above
     epoching.py                     Generic epoching + high-gamma-power engine (referencing, save epochs+bands)
     tfr.py                          Wavelet scaleogram engine (full freq axis) from epoch(raw) derivatives
@@ -159,15 +159,35 @@ each run's clean `channels.tsv`. Idempotent. `--subject all` walks every
 - **`main(bids_root, subject)`** saves as a BIDS derivative with `desc="bipolar"`.
 
 ### `parcellation.py` — electrodes → atlas ROI
-Assigns each electrode an a2009s (Destrieux) atlas label using a MATLAB-compatible
-coordinate pipeline.
+Assigns each electrode an a2009s (Destrieux) atlas label. Two ROI-assignment
+methods, selected by `roi_method`.
 - **`tkr_ras_to_voxel(tkr_ras_mm, image)`** — exact FreeSurfer surface-RAS (tkRAS,
   mm) → continuous voxel IJK via the volume header's `inv(vox2ras_tkr)` (no
   hardcoded conform constants).
-- **`main(bids_root, recon_dir, subject, ref, radius_mm, config)`** — sphere-vote
-  each contact against the aparc.a2009s volume within `radius_mm`, join to
-  `data/a2009s.csv` / `FreeSurferColorLUT.txt`, write per-electrode labels.
-  Uses `config.recon_id` to map BIDS subject → FreeSurfer recon.
+- **`consensus_roi(labels, atlas_to_gross)` → `(roi, mix)`** — merge spatially
+  ordered a2009s labels into one gross ROI. White matter / Unknown /
+  hypointensity labels never win; ≥2 distinct tissue ROIs give a joined
+  `"A–B"` name with `mix=True`; all-WM gives `WM`, otherwise `Unknown`.
+- **`main(bids_root, recon_dir, subject, ref, roi_method, radius_mm, config)`**
+  — join to `data/a2009s.csv` / `FreeSurferColorLUT.txt`, write per-electrode
+  labels. Uses `config.recon_id` to map BIDS subject → FreeSurfer recon.
+  - **`roi_method='center'` (default)** — sample the atlas at the electrode
+    location only, matching the standalone reference pipeline
+    (`reference/parcellation.py`) label-for-label. `ref='car'`: one center
+    voxel per contact. `ref='bipolar'`: the two endpoint contacts are read
+    from the `clean` derivative, labelled alongside the stored midpoint, and
+    merged with `consensus_roi` (the stored midpoint is validated against the
+    endpoints to 1e-9 mm). Extra columns: `mix`, `contact_1`,
+    `contact_1_label`, `contact_2`, `contact_2_label`.
+  - **`roi_method='sphere'` (legacy)** — majority vote over a `radius_mm`
+    neighborhood in voxel space, the original MATLAB-compatible behavior
+    (`fraction` / `2nd`–`3rd label` columns, `'Intersection'` marking).
+- Both write `center` / `label` / `roi` / `hemi`, so `decoding.parc_utils`
+  (which keys off `roi` plus the a2009s sub-label in `label`) is unchanged.
+  Outputs are separated on disk by the `processing` entity — `proc-center`
+  vs `proc-<N>mm`. **Downstream readers glob `derivatives/parcellation` by
+  subject/ref only, so the two must not coexist for one subject** or the rows
+  get concatenated twice.
 
 ### `preproc_utils.py` — shared helpers
 Parameterized re-implementations of what the original `utils.batch` provided:

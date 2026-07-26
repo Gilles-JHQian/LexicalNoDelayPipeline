@@ -2,6 +2,50 @@
 
 All notable changes to the `lexical_pipeline` kernel. Newest first.
 
+## 2026-07-25 — center-based ROI assignment (`feat/parcellation-center-roi`)
+
+### Added
+- **`preprocess.parcellation` `roi_method`** — chooses how an electrode's ROI is
+  decided. `'center'` is the **new default**: sample the a2009s volume at the
+  electrode location only, with no spherical neighborhood. This makes the kernel
+  agree label-for-label with the standalone `reference/parcellation.py`
+  (verified: 0/218 mismatches on D0092 `car`, comparing `center`, `roi`, `mix`
+  and `hemi` against the reference module's own functions).
+
+  Under `ref='bipolar'` "center" follows the reference exactly and is *three*
+  point samples, not one: the two endpoint contacts are read from the `clean`
+  derivative (`_split_bipolar_name` recovers `LTMS6`/`LTMS7` from
+  `D0103_LTMS6-7`), labelled alongside the stored midpoint, and merged by the
+  new public **`consensus_roi(labels, atlas_to_gross)`**. White matter, Unknown
+  and hypointensity labels never win the ROI decision; two or more distinct
+  tissue ROIs along the pair give a joined `"A–B"` ROI (en dash) with
+  `mix=True`; all-WM gives `WM`, otherwise `Unknown`. The stored bipolar
+  midpoint is checked against its endpoints to 1e-9 mm and the run fails loudly
+  if they disagree (observed error on D0103: 1.1e-13 mm).
+- Center mode adds the reference's `mix`, `contact_1`, `contact_1_label`,
+  `contact_2`, `contact_2_label` columns.
+
+### Changed
+- `roi_method='sphere'` preserves the previous behavior **byte for byte**
+  (re-ran D0092 at `--radius_mm 3.0`; output diffed clean against the committed
+  `proc-3mm` CSV). It keeps `fraction` / `2nd`–`3rd label` / `'Intersection'`;
+  center mode does not emit those, since there is no neighborhood to count.
+- Output filenames now carry the method: `proc-center` vs `proc-<N>mm`.
+  Downstream readers glob `derivatives/parcellation` by subject/ref **without**
+  pinning `processing`, so a stale `proc-3mm` CSV left next to a new
+  `proc-center` one silently doubles every row. Driver readers now pass
+  `processing=` explicitly; clear old CSVs when switching methods.
+
+### Notes
+- This is a real anatomical change, not a refactor. On D0092 the ROI differs for
+  **124/218 electrodes** between `sphere` (3 mm) and `center` — almost all of
+  them contacts sitting in white matter or outside the parcellation that the
+  sphere vote used to pull into a neighboring cortical ROI. Expect ROI channel
+  counts to shrink, and re-run any decoding prep that consumed the old CSVs.
+- `x`/`y`/`z` are still written in the units of the source `electrodes.tsv`
+  (meters, in these datasets), unlike the reference, which normalizes to mm.
+  `parc_utils`' AIC/PIC split only tests the sign of `y`, so it is unaffected.
+
 ## 2026-07-25 — sliceTCA grid search: resolve `initialization=None` (`fix/slicetca-grid-initialization`)
 
 ### Fixed
