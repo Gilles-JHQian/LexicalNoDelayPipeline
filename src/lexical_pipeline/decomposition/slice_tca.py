@@ -484,6 +484,9 @@ def run_slice_tca_grid_search(data, max_ranks, min_ranks=None, sample_size=1,
     **decompose_kwargs
         Forwarded to each per-point ``decompose`` call (``positive``,
         ``learning_rate``, ``max_iter``, ``min_iter``, ``n_folds``, ...).
+        ``initialization=None`` is resolved to ``'uniform-positive'`` /
+        ``'uniform'`` by ``positive``, matching :func:`run_slice_tca` -- upstream
+        has no None branch and raises ``Exception('Undefined initialization')``.
 
     Returns
     -------
@@ -496,7 +499,8 @@ def run_slice_tca_grid_search(data, max_ranks, min_ranks=None, sample_size=1,
         ``'min_ranks'``, ``'max_ranks_inclusive'``, ``'rank_span'``,
         ``'best_ranks'`` (argmin of the sample-mean loss), ``'best_loss'``,
         ``'fraction_test'``, ``'train_blocklength'``, ``'test_blocklength'``,
-        ``'mask_train_fraction'``, ``'mask_test_fraction'``, ``'sample_size'``.
+        ``'mask_train_fraction'``, ``'mask_test_fraction'``, ``'sample_size'``,
+        ``'initialization'`` (as resolved).
     """
     try:
         import torch
@@ -574,6 +578,16 @@ def run_slice_tca_grid_search(data, max_ranks, min_ranks=None, sample_size=1,
     gs_kwargs = {'batch_dim': None, 'dtype': torch.float32, 'device': device,
                  'logger': False}
     gs_kwargs.update(decompose_kwargs)
+
+    # Resolve initialization=None the same way run_slice_tca does. Upstream's
+    # decompose has no None branch -- it compares the string against three
+    # literals and raises 'Undefined initialization' on anything else
+    # (core/decompositions.py:166), so forwarding a bare None kills every grid
+    # point. Callers that mirror run_slice_tca's signature (which documents None
+    # as "pick by `positive`") would otherwise hit this on the default.
+    if gs_kwargs.get('initialization') is None:
+        gs_kwargs['initialization'] = (
+            'uniform-positive' if gs_kwargs.get('positive', True) else 'uniform')
     for bad in ('mask', 'seed', 'testing', 'verbose', 'progress_bar'):
         if bad in gs_kwargs:
             raise ValueError(
@@ -614,6 +628,7 @@ def run_slice_tca_grid_search(data, max_ranks, min_ranks=None, sample_size=1,
         'mask_train_fraction': float(mask_train.float().mean()),
         'mask_test_fraction': float(mask_test.float().mean()),
         'sample_size': int(sample_size),
+        'initialization': str(gs_kwargs['initialization']),
         'slicetca_version': str(getattr(slicetca, '__version__', '')),
     }
 
