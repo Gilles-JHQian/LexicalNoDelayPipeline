@@ -2,6 +2,28 @@
 
 All notable changes to the `lexical_pipeline` kernel. Newest first.
 
+## 2026-07-25 — sliceTCA grid search: resolve `initialization=None` (`fix/slicetca-grid-initialization`)
+
+### Fixed
+- **`decomposition.slice_tca.run_slice_tca_grid_search`** forwarded
+  `initialization=None` verbatim into upstream's `decompose`. Upstream has no
+  `None` branch — it compares the value against three string literals and raises
+  `Exception('Undefined initialization, select one of : normal, uniform,
+  uniform-positive')` otherwise (`slicetca/core/decompositions.py:166`) — so
+  **every grid point died on the documented default**, roughly 20 s into the job.
+  `run_slice_tca` had always resolved it (`slice_tca.py:311`); the grid path
+  simply never did, which made `--grid_search` unusable end to end: ranks could
+  only ever be passed explicitly, never selected by held-out loss.
+
+  Now resolved in `gs_kwargs` with the same `'uniform-positive' if positive else
+  'uniform'` rule, and the resolved string is recorded in `info['initialization']`
+  so the driver's h5 carries the provenance. An explicitly-passed value is left
+  untouched.
+
+  Found by the first-ever real run of the trial-resolved sliceTCA driver
+  (BIDS-1.2 Uniqueness_point, UP phase, `(316, 748, 161)` tensor). No effect on
+  `run_slice_tca`, on already-saved results, or on any output path.
+
 ## 2026-07-25 — sliceTCA decomposition (`feat/slicetca`)
 
 ### Added
