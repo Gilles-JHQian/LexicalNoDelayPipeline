@@ -188,6 +188,15 @@ methods, selected by `roi_method`.
   vs `proc-<N>mm`. **Downstream readers glob `derivatives/parcellation` by
   subject/ref only, so the two must not coexist for one subject** or the rows
   get concatenated twice.
+- `load_parcellation(bids_root, reference, *, processing='center', atlas,
+  subjects)` — the reader for those files, beside the writer. Replaces four
+  hand-copied driver-side copies. `processing` has **no `None` escape hatch**
+  (it raises), and `name` uniqueness is asserted after the concat: pinning is a
+  convention, but the uniqueness check is what actually catches a stale
+  `proc-3mm` sitting beside the pinned file (and also catches two subjects
+  sharing a contact name). Returns a DataFrame with coordinates still in
+  **metres** — callers that want mm must scale. It does not call `process_parc`;
+  ROI-scheme collapsing stays in `decoding.parc_utils`.
 
 ### `preproc_utils.py` — shared helpers
 Parameterized re-implementations of what the original `utils.batch` provided:
@@ -535,11 +544,35 @@ All modules follow the same **"`run_*` returns raw numpy + a diagnostics dict, n
 I/O"** shape and are dataset-agnostic; drivers own loading/saving. Non-linear
 deps are imported lazily.
 
-- **`nmf.py`** — classical NMF. `run_nmf(V, k, max_iter, random_state, init)` plus
-  non-negativity handling: `normalize_channels` (per-channel z-score across time),
-  `truncate_negatives`, `shift_to_nonneg(V, percentile, …)`, and
-  `compute_reconstruction_error` (relative Frobenius). Canonical copies of helpers
-  that had drifted across several driver scripts (numerically identical).
+- **`nmf.py`** — classical NMF. `run_nmf(V, k, max_iter, random_state, init, *,
+  solver='mu', tol=1e-4)` plus non-negativity handling: `normalize_channels`
+  (per-channel z-score across time), `truncate_negatives`,
+  `shift_to_nonneg(V, percentile, …)`, and `compute_reconstruction_error`
+  (relative Frobenius). Canonical copies of helpers that had drifted across
+  several driver scripts (numerically identical). `solver`/`tol` are
+  keyword-only so no existing positional call can bind to them; the defaults
+  reproduce the previously hardcoded `'mu'` bit-for-bit.
+
+  A second layer serves the concat-phase pipeline, same raw-numpy-in/out shape:
+  `l2_normalize_rows` (+ `positive_energy_fraction`, a rectification
+  diagnostic), `normalize_nmf_factors` (unit-norm H rows, scale into W — this is
+  load-bearing, since `argmax(W)` is otherwise decided by H row norms),
+  `run_nmf_multistart` (n seeds, best by reconstruction error),
+  `nmf_model_selection` (per-k explained energy / cosine silhouette /
+  stability ARI / cluster counts / `error_spread`), `nmf_bootstrap_stability`
+  (row-resampling co-assignment: mean pairwise ARI, consensus matrix, PAC),
+  `name_components_by_segment_energy` (a-priori cross-block naming by
+  late/early energy ratio), `name_components_by_early_late` (faithful port of
+  the reference rule, defects included, for comparison runs), and
+  `assign_leave_one_group_out` (refit per held-out group, project via
+  `NMF.transform` onto that fold's H).
+
+  > **Do not select k with `stability_ari`.** It varies only the seed, but
+  > `init='nndsvdar'` is a deterministic SVD initialization and `solver='cd'` is
+  > deterministic given it. Measured `error_spread` is 1e-16…1e-11 on both
+  > synthetic and real data, and `stability_ari` reads 1.000 at every k — on the
+  > 27-subject cohort *and* on pure random noise. Use `nmf_bootstrap_stability`,
+  > which resamples the data instead (planted 1.000 vs noise 0.168).
 - **`semi_nmf.py`** — Semi-NMF (Ding, Li & Jordan 2010): `V ≈ WH` with `W ≥ 0` and
   **H real-valued** (represents below-baseline deflections without NMF's
   negative-handling). `run_semi_nmf(V, k, max_iter, tol, random_state, eps,

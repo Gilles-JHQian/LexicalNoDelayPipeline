@@ -2,6 +2,62 @@
 
 All notable changes to the `lexical_pipeline` kernel. Newest first.
 
+## 2026-08-01 — multi-start NMF + model selection + component naming (`feat/concat-phase-nmf`)
+
+### Added
+
+- `decomposition/nmf.py`: `l2_normalize_rows`, `positive_energy_fraction`,
+  `normalize_nmf_factors`, `run_nmf_multistart`, `nmf_model_selection`,
+  `nmf_bootstrap_stability`, `name_components_by_segment_energy`,
+  `name_components_by_early_late`, `assign_leave_one_group_out`. All raw-numpy
+  in / numpy + diagnostics dict out, no I/O.
+- `preprocess/parcellation.py`: `load_parcellation` — the reader for the CSVs
+  that module writes, replacing four hand-copied driver-side copies
+  (`prepare_decoding_dataset_channelGroup.py:250`, `_match.py:183`,
+  `_match_intersect.py:241`, `cross_decoding_generalized.py:137`).
+  `processing=None` raises instead of globbing, and `name` uniqueness is
+  asserted after concat.
+
+### Changed
+
+- `run_nmf` gains keyword-only `solver=` and `tol=`. Defaults reproduce the
+  previously hardcoded `solver='mu'` and sklearn's own `tol=1e-4`; the
+  keyword-only marker means no existing positional call can bind to them. All 8
+  call sites across both drivers pass only `max_iter=`, and W/H are **bitwise
+  identical** before/after.
+
+### Notes
+
+Two measured findings that change how k should be selected:
+
+1. **`stability_ari` is uninformative and must not select k.** It varies only
+   the seed, but `init='nndsvdar'` is a deterministic SVD initialization whose
+   only random part fills the entries NNDSVD sets to zero, and `solver='cd'` is
+   deterministic given its initialization. Measured `error_spread` is 1e-16 …
+   1e-11 on synthetic *and* real data, and `stability_ari` reads **1.000 at
+   every k** — on cleanly planted clusters, on the 27-subject cohort, and on
+   pure random noise (0.832). A 0.168 gap cannot select k.
+   `nmf_bootstrap_stability` resamples the *data* instead and separates the same
+   two synthetic cases 1.000 vs 0.168 (PAC 0.000 vs 0.815). On the real cohort
+   it peaks at k=3 (ari 0.989, PAC 0.013) where silhouette peaks at k=2.
+2. **The reference pipeline's component naming is inverted, not merely
+   fallback-prone.** Its `late` mask (`0.50 <= t <= 0.90`) is always empty under
+   the `t < 0.5` crop, so it silently uses positional thirds; the sign
+   convention then labels the early-heavy component last in the order. On an
+   auditory onset transient it returns `'motor'` where the cross-block rule
+   returns `'sensory'`. Both rules ship: `name_components_by_segment_energy` is
+   the a-priori default, `name_components_by_early_late` reproduces the
+   reference for comparison runs.
+
+Verified: **18/18** checks (10 negative controls), including a bitwise
+back-compatibility check on `run_nmf` and a negative control proving the new
+`solver=` kwarg is actually wired through.
+
+### Downstream note
+
+Both BIDS drivers gain `decomposition/nmf_decomposition_concat_phase.py`, which
+imports all of the above — push the kernel before/with them.
+
 ## 2026-07-25 — center-based ROI assignment (`feat/parcellation-center-roi`)
 
 ### Added
