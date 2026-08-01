@@ -3,11 +3,24 @@
 Canonical copies of the NMF helpers that had drifted (docstring/comment/source-
 whitespace only) into several ``decomposition/*.py`` scripts. Numerical behavior is
 identical to every one of those originals.
+
+Two layers live here:
+
+* the classical single-fit helpers (``run_nmf`` and the pre-processing utilities),
+  used by the per-phase ``nmf_decomposition*`` drivers, and
+* a multi-start / model-selection layer (``run_nmf_multistart``,
+  ``nmf_model_selection``) plus component-naming and leave-one-group-out helpers,
+  added for the concat-phase pipeline. These return raw numpy plus a diagnostics
+  dict and do no I/O; drivers own loading and saving.
 """
+import itertools
 import logging
+import warnings
 
 import numpy as np
 from sklearn.decomposition import NMF
+from sklearn.exceptions import ConvergenceWarning
+from sklearn.metrics import adjusted_rand_score, silhouette_score
 
 logger = logging.getLogger(__name__)
 
@@ -50,7 +63,53 @@ def shift_to_nonneg(V, percentile=5, report=True):
     return V_shifted, pct_val
 
 
-def run_nmf(V, k, max_iter=1000, random_state=42, init='nndsvda'):
+def l2_normalize_rows(V, drop_zero=True):
+    """L2-normalize each row so clustering keys on temporal shape, not amplitude.
+
+    Parameters
+    ----------
+    V : np.ndarray, shape (n_samples, n_features)
+    drop_zero : bool
+        Drop rows whose norm is <= machine epsilon. Such a row carries no shape
+        at all, and dividing it by its own (tiny) norm would inflate residual
+        noise to unit length and give it full weight in the NMF objective.
+
+    Returns
+    -------
+    X : np.ndarray, shape (n_kept, n_features)
+    keep : np.ndarray of bool, shape (n_samples,)
+        Row mask; apply it to any parallel metadata array.
+    """
+    arr = np.asarray(V, dtype=float)
+    norms = np.linalg.norm(arr, axis=1)
+    if drop_zero:
+        keep = norms > np.finfo(float).eps
+    else:
+        keep = np.ones(arr.shape[0], dtype=bool)
+        norms = np.where(norms > np.finfo(float).eps, norms, 1.0)
+    n_dropped = int((~keep).sum())
+    if n_dropped:
+        logger.info(f"l2_normalize_rows: dropped {n_dropped} zero-norm rows")
+    return arr[keep] / norms[keep, None], keep
+
+
+def positive_energy_fraction(V):
+    """Per-row ``||clip(V, 0)|| / ||V||`` -- how much energy survives rectification.
+
+    A row well below 0.5 is suppression-dominant: rectification shrinks its norm,
+    and the subsequent row-L2 then amplifies whatever positive noise remains. Such
+    rows are clustered on noise, so report the distribution rather than assuming
+    rectification is harmless.
+    """
+    arr = np.asarray(V, dtype=float)
+    total = np.linalg.norm(arr, axis=1)
+    positive = np.linalg.norm(np.clip(arr, 0.0, None), axis=1)
+    return np.divide(positive, total, out=np.zeros_like(total),
+                     where=total > np.finfo(float).eps)
+
+
+def run_nmf(V, k, max_iter=1000, random_state=42, init='nndsvda', *,
+            solver='mu', tol=1e-4):
     """Run NMF on matrix V.
 
     Parameters
@@ -59,6 +118,13 @@ def run_nmf(V, k, max_iter=1000, random_state=42, init='nndsvda'):
         Non-negative input matrix.
     k : int
         Number of components.
+    solver : {'mu', 'cd'}
+        Keyword-only. ``'mu'`` (multiplicative update) is the historical default
+        and is what every per-phase driver uses; ``'cd'`` (coordinate descent) is
+        used by the concat-phase multi-start path.
+    tol : float
+        Keyword-only. sklearn's own default is already 1e-4, so the default here
+        is a no-op -- it exists so callers can tighten or loosen it explicitly.
 
     Returns
     -------
@@ -71,12 +137,280 @@ def run_nmf(V, k, max_iter=1000, random_state=42, init='nndsvda'):
         init=init,
         max_iter=max_iter,
         random_state=random_state,
-        solver='mu',  # multiplicative update; handles zeros well
-        beta_loss='frobenius',
+        solver=solver,
+        tol=tol,
+        beta_loss='frobenius',  # the only loss 'cd' accepts
     )
     W = model.fit_transform(V)
     H = model.components_
     return W, H, model
+
+
+def normalize_nmf_factors(W, H):
+    """Unit-normalize H rows and transfer their scale into W.
+
+    Without this, ``argmax(W)`` is not a meaningful assignment: a component whose
+    H row happens to have a large norm attracts the argmax regardless of how much
+    of the row it actually explains. ``W @ H`` is unchanged.
+    """
+    W = np.asarray(W, dtype=float)
+    H = np.asarray(H, dtype=float)
+    scales = np.linalg.norm(H, axis=1)
+    if np.any(scales <= 0):
+        raise ValueError("Every NMF component must have non-zero norm")
+    return W * scales[None, :], H / scales[:, None]
+
+
+def run_nmf_multistart(V, k, *, n_init=20, random_state=42, init='nndsvdar',
+                       solver='cd', tol=1e-4, max_iter=5000):
+    """Fit NMF from ``n_init`` seeds and keep the lowest-reconstruction-error fit.
+
+    Parameters
+    ----------
+    V : np.ndarray, shape (n_samples, n_features)
+        Non-negative input matrix.
+    k : int
+    n_init : int
+        Number of seeds, drawn from ``np.random.default_rng(random_state)``.
+
+    Returns
+    -------
+    W : np.ndarray, shape (n_samples, k)
+        Factor-normalized (see :func:`normalize_nmf_factors`).
+    H : np.ndarray, shape (k, n_features)
+    info : dict
+        ``error`` (best), ``errors`` (all seeds), ``error_spread`` (max - min),
+        ``seeds``, ``n_iter``, ``converged_runs``, ``labels_per_seed``.
+
+    Notes
+    -----
+    ``error_spread`` is a diagnostic worth reading before trusting any
+    seed-based stability metric. ``init='nndsvdar'`` is a deterministic SVD
+    initialization whose only random part is a small fill of the entries NNDSVD
+    sets to zero, and ``solver='cd'`` is deterministic given its initialization.
+    If the spread is ~0 the seeds all found the same solution, so
+    ``stability_ari`` will read ~1.0 at every k and carries no information about
+    whether k is supported by the data.
+    """
+    rng = np.random.default_rng(random_state)
+    seeds = rng.integers(0, np.iinfo(np.int32).max, size=n_init)
+
+    fits = []
+    for seed in seeds:
+        model = NMF(
+            n_components=k,
+            init=init,
+            solver=solver,
+            random_state=int(seed),
+            max_iter=max_iter,
+            tol=tol,
+            beta_loss='frobenius',
+        )
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", ConvergenceWarning)
+            W_seed = model.fit_transform(V)
+        W_norm, H_norm = normalize_nmf_factors(W_seed, model.components_)
+        fits.append({
+            "W": W_norm,
+            "H": H_norm,
+            "labels": W_norm.argmax(axis=1),
+            "error": float(model.reconstruction_err_),
+            "n_iter": int(model.n_iter_),
+            "converged": bool(model.n_iter_ < max_iter),
+            "model": model,
+        })
+
+    best = min(fits, key=lambda fit: fit["error"])
+    errors = np.array([fit["error"] for fit in fits], dtype=float)
+    info = {
+        "error": best["error"],
+        "errors": errors,
+        "error_spread": float(errors.max() - errors.min()),
+        "seeds": np.asarray(seeds),
+        "n_iter": best["n_iter"],
+        "converged_runs": int(sum(fit["converged"] for fit in fits)),
+        "labels_per_seed": [fit["labels"] for fit in fits],
+        # Fitted estimator of the winning seed. Its ``components_`` is the
+        # *un*-normalized H; ``transform()`` on it projects new rows onto that
+        # fixed basis, which is what the leave-one-group-out path needs.
+        "model": best["model"],
+    }
+    return best["W"], best["H"], info
+
+
+def nmf_bootstrap_stability(V, k, *, n_boot=100, subsample=0.8,
+                            random_state=42, **multistart_kwargs):
+    """Co-assignment stability of a k-component solution under row resampling.
+
+    Resamples rows (electrodes) without replacement, refits, and measures how
+    often pairs of rows that co-occur in two different subsamples land in the
+    same component.
+
+    Parameters
+    ----------
+    V : np.ndarray, shape (n_samples, n_features)
+    k : int
+    n_boot : int
+        Number of subsamples.
+    subsample : float
+        Fraction of rows kept per subsample.
+
+    Returns
+    -------
+    dict with ``mean_ari`` (mean pairwise ARI over the overlap of subsample
+    pairs), ``consensus`` (n_samples x n_samples co-assignment frequency),
+    ``pac`` (proportion of ambiguous clustering: fraction of consensus entries
+    strictly between 0.1 and 0.9 -- lower is a cleaner k), and ``n_boot``.
+
+    Notes
+    -----
+    Prefer this over the seed-based ``stability_ari`` from
+    :func:`nmf_model_selection`. With ``init='nndsvdar'`` and ``solver='cd'``
+    the fit is essentially deterministic given the data, so varying only the
+    seed measures optimizer noise, not whether k is supported. Resampling the
+    *data* is what tests the latter.
+    """
+    V = np.asarray(V, dtype=float)
+    n = V.shape[0]
+    n_keep = max(k, int(round(subsample * n)))
+    rng = np.random.default_rng(random_state)
+
+    co_assign = np.zeros((n, n), dtype=float)
+    co_occur = np.zeros((n, n), dtype=float)
+    label_sets = []
+
+    for _ in range(n_boot):
+        idx = rng.choice(n, size=n_keep, replace=False)
+        W, _, _ = run_nmf_multistart(V[idx], k, **multistart_kwargs)
+        labels = W.argmax(axis=1)
+        label_sets.append((idx, labels))
+        same = labels[:, None] == labels[None, :]
+        co_assign[np.ix_(idx, idx)] += same
+        co_occur[np.ix_(idx, idx)] += 1.0
+
+    consensus = np.divide(co_assign, co_occur,
+                          out=np.zeros_like(co_assign), where=co_occur > 0)
+
+    aris = []
+    for (idx_a, lab_a), (idx_b, lab_b) in itertools.combinations(label_sets, 2):
+        shared = np.intersect1d(idx_a, idx_b, assume_unique=True)
+        if len(shared) < 2:
+            continue
+        pos_a = {row: i for i, row in enumerate(idx_a)}
+        pos_b = {row: i for i, row in enumerate(idx_b)}
+        aris.append(adjusted_rand_score(
+            [lab_a[pos_a[r]] for r in shared],
+            [lab_b[pos_b[r]] for r in shared],
+        ))
+
+    off_diag = ~np.eye(n, dtype=bool)
+    scored = consensus[off_diag & (co_occur > 0)]
+    pac = float(np.mean((scored > 0.1) & (scored < 0.9))) if scored.size else np.nan
+
+    return {
+        "mean_ari": float(np.mean(aris)) if aris else np.nan,
+        "consensus": consensus,
+        "pac": pac,
+        "n_boot": n_boot,
+    }
+
+
+def nmf_model_selection(V, k_values, *, n_boot=0, subsample=0.8,
+                        **multistart_kwargs):
+    """Sweep k, returning the best fit per k plus per-k selection metrics.
+
+    Parameters
+    ----------
+    V : np.ndarray, shape (n_samples, n_features)
+    k_values : iterable of int
+    n_boot : int
+        If > 0, also run :func:`nmf_bootstrap_stability` per k (k > 1) and add
+        ``bootstrap_ari`` / ``bootstrap_pac``. Costs ``n_boot`` extra multi-start
+        fits per k, so it is off by default.
+    subsample : float
+        Row fraction for the bootstrap.
+    **multistart_kwargs
+        Forwarded to :func:`run_nmf_multistart`.
+
+    Returns
+    -------
+    best_by_k : dict[int, dict]
+        ``{k: {'W', 'H', 'labels', 'info'}}``.
+    metrics : list[dict]
+        One row per k: ``k``, ``reconstruction_error``, ``explained_energy``,
+        ``silhouette_cosine``, ``stability_ari``, ``min_cluster_n``,
+        ``cluster_counts``, ``converged_runs``, ``error_spread``, ``n_init``,
+        and when ``n_boot > 0`` also ``bootstrap_ari`` / ``bootstrap_pac``.
+        Plain dicts, not a DataFrame -- pandas stays in the drivers.
+
+    Notes
+    -----
+    ``silhouette_cosine`` is computed on the raw high-dimensional ``V`` with the
+    cosine metric, and describes the ``argmax(W)`` *partition*, not the
+    factorization. It is NaN for k=1 and whenever a component wins no rows.
+
+    ``stability_ari`` varies only the seed. Measured on synthetic data with the
+    default ``init='nndsvdar'`` / ``solver='cd'``, ``error_spread`` is ~1e-9 and
+    ``stability_ari`` reads 1.000 on cleanly-planted clusters *and* 0.67 on pure
+    random noise -- it barely discriminates. Read ``error_spread`` alongside it,
+    and prefer ``bootstrap_ari`` / ``bootstrap_pac`` for actually choosing k.
+    """
+    V = np.asarray(V, dtype=float)
+    total_energy = float(np.square(V).sum())
+    best_by_k = {}
+    metrics = []
+
+    for k in k_values:
+        k = int(k)
+        if k > V.shape[0]:
+            logger.warning(f"Skipping k={k}: only {V.shape[0]} rows available")
+            continue
+        W, H, info = run_nmf_multistart(V, k, **multistart_kwargs)
+        labels = W.argmax(axis=1)
+        counts = np.bincount(labels, minlength=k)
+        best_by_k[k] = {"W": W, "H": H, "labels": labels, "info": info}
+
+        if k > 1 and np.all(counts > 0):
+            silhouette = float(silhouette_score(V, labels, metric="cosine"))
+            stability = float(np.mean([
+                adjusted_rand_score(left, right)
+                for left, right in itertools.combinations(info["labels_per_seed"], 2)
+            ]))
+        else:
+            silhouette = np.nan
+            stability = np.nan
+
+        explained = 1.0 - float(np.square(V - W @ H).sum()) / total_energy
+        row = {
+            "k": k,
+            "reconstruction_error": info["error"],
+            "explained_energy": explained,
+            "silhouette_cosine": silhouette,
+            "stability_ari": stability,
+            "min_cluster_n": int(counts.min()),
+            "cluster_counts": ";".join(map(str, counts.tolist())),
+            "converged_runs": info["converged_runs"],
+            "error_spread": info["error_spread"],
+            "n_init": len(info["seeds"]),
+        }
+        if n_boot > 0 and k > 1:
+            boot = nmf_bootstrap_stability(
+                V, k, n_boot=n_boot, subsample=subsample, **multistart_kwargs)
+            row["bootstrap_ari"] = boot["mean_ari"]
+            row["bootstrap_pac"] = boot["pac"]
+        elif n_boot > 0:
+            row["bootstrap_ari"] = np.nan
+            row["bootstrap_pac"] = np.nan
+        metrics.append(row)
+
+        boot_msg = (f" boot_ari={row['bootstrap_ari']:.3f} "
+                    f"pac={row['bootstrap_pac']:.3f}") if n_boot > 0 else ""
+        logger.info(
+            f"  k={k}: counts={counts.tolist()} explained={explained:.3f} "
+            f"sil={silhouette:.3f} stability={stability:.3f} "
+            f"err_spread={info['error_spread']:.3e}{boot_msg}"
+        )
+    return best_by_k, metrics
 
 
 def compute_reconstruction_error(V, W, H):
@@ -84,3 +418,159 @@ def compute_reconstruction_error(V, W, H):
     residual = np.linalg.norm(V - W @ H, 'fro')
     total = np.linalg.norm(V, 'fro')
     return residual / total if total > 0 else np.inf
+
+
+def name_components_by_segment_energy(H, block_slices, *,
+                                      order=('sensory', 'intermediate', 'motor'),
+                                      early_block='Stimulus',
+                                      late_block='Response'):
+    """Name components by their late-block / early-block energy ratio.
+
+    Parameters
+    ----------
+    H : np.ndarray, shape (k, n_features)
+    block_slices : dict[str, slice]
+        Column slice per concatenated block, e.g. ``{'Stimulus': slice(0, 63), ...}``.
+    order : tuple of str
+        Names in ascending energy-ratio order; must have exactly k entries.
+
+    Returns
+    -------
+    dict[int, str] mapping component index to name.
+
+    Notes
+    -----
+    An a-priori rule: a component with relatively more energy in the late
+    (response-aligned) block than in the early (stimulus-aligned) block ranks
+    later in ``order``. It is defined across blocks, so unlike an early-vs-late
+    rule *within* one block it does not depend on where the crop happens to fall.
+    Missing blocks raise rather than falling back -- a silent positional fallback
+    is exactly the defect this replaces (see
+    :func:`name_components_by_early_late`).
+    """
+    H = np.asarray(H, dtype=float)
+    k = H.shape[0]
+    if len(order) != k:
+        raise ValueError(f"order has {len(order)} names but H has {k} components")
+    for block in (early_block, late_block):
+        if block not in block_slices:
+            raise KeyError(
+                f"{block!r} not in block_slices {sorted(block_slices)}; "
+                "cross-block naming is undefined without it"
+            )
+
+    early = np.square(H[:, block_slices[early_block]]).mean(axis=1)
+    late = np.square(H[:, block_slices[late_block]]).mean(axis=1)
+    ratio = late / np.maximum(early, np.finfo(float).tiny)
+    return {int(idx): order[rank] for rank, idx in enumerate(np.argsort(ratio))}
+
+
+def name_components_by_early_late(H, times, *,
+                                  order=('sensory', 'intermediate', 'motor')):
+    """Faithful port of the reference pipeline's naming rule. Prefer the
+    cross-block rule in :func:`name_components_by_segment_energy`.
+
+    Scores each component by ``mean(H[early]) - mean(H[late])`` within a single
+    block and sorts ascending against ``order``.
+
+    Notes
+    -----
+    Reproduced verbatim including two defects, so that a faithful comparison run
+    is possible:
+
+    1. The reference's ``late`` mask is ``0.50 <= t <= 0.90``, but its crop keeps
+       only ``t < 0.5``, so the mask is always empty and the rule silently falls
+       back to positional thirds of the block. That fallback is reproduced here.
+    2. The sign convention then labels the component with more *early* energy as
+       the last name in ``order``. On a stimulus-aligned block the early-heavy
+       component is the auditory onset transient, so the ordering is likely
+       inverted relative to what the names claim.
+    """
+    H = np.asarray(H, dtype=float)
+    times = np.asarray(times, dtype=float)
+    k = H.shape[0]
+    if len(order) != k:
+        raise ValueError(f"order has {len(order)} names but H has {k} components")
+
+    early = (times >= 0.0) & (times <= 0.30)
+    late = (times >= 0.50) & (times <= 0.90)
+    if not (early.any() and late.any()):
+        n = len(times)
+        early = np.zeros(n, dtype=bool)
+        late = np.zeros(n, dtype=bool)
+        early[: max(1, n // 3)] = True
+        late[2 * n // 3:] = True
+
+    score = H[:, early].mean(axis=1) - H[:, late].mean(axis=1)
+    return {int(idx): order[rank] for rank, idx in enumerate(np.argsort(score))}
+
+
+def assign_leave_one_group_out(V, groups, k, **multistart_kwargs):
+    """Assign each row to a component using a model that never saw its group.
+
+    For each unique group: refit on the other groups, then project the held-out
+    rows onto that fold's fixed H via ``NMF.transform`` and take ``argmax``.
+
+    Parameters
+    ----------
+    V : np.ndarray, shape (n_samples, n_features)
+    groups : array-like, shape (n_samples,)
+        Group id per row (e.g. subject).
+    k : int
+    **multistart_kwargs
+        Forwarded to :func:`run_nmf_multistart`.
+
+    Returns
+    -------
+    labels : np.ndarray, shape (n_samples,)
+    W_heldout : np.ndarray, shape (n_samples, k)
+        Each row's loading under its own held-out fold. Component indices are
+        fold-local, so compare partitions (e.g. via ARI), not raw indices.
+    fold_info : list[dict]
+        Per fold: ``group``, ``n_train``, ``n_test``, ``error``, ``H``.
+
+    Notes
+    -----
+    This removes the clustering circularity, not the selection circularity: the
+    held-out group's channels were still chosen using that group's own data.
+    """
+    V = np.asarray(V, dtype=float)
+    groups = np.asarray(groups)
+    if len(groups) != V.shape[0]:
+        raise ValueError(f"groups has {len(groups)} entries but V has {V.shape[0]} rows")
+
+    labels = np.full(V.shape[0], -1, dtype=int)
+    W_heldout = np.zeros((V.shape[0], k), dtype=float)
+    fold_info = []
+
+    for group in np.unique(groups):
+        test = groups == group
+        train = ~test
+        if train.sum() < k:
+            raise ValueError(
+                f"Fold {group!r} leaves only {int(train.sum())} training rows for k={k}"
+            )
+        _, H, info = run_nmf_multistart(V[train], k, **multistart_kwargs)
+
+        # transform() solves for W with the fitted model's H held fixed -- that
+        # is exactly "project new rows onto this fold's basis". Normalizing the
+        # returned (W, components_) pair reproduces the same scaling the
+        # in-sample path applies, so argmax is comparable across folds.
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", ConvergenceWarning)
+            W_raw = info["model"].transform(V[test])
+        W_test, _ = normalize_nmf_factors(W_raw, info["model"].components_)
+
+        W_heldout[test] = W_test
+        labels[test] = W_test.argmax(axis=1)
+        fold_info.append({
+            "group": group,
+            "n_train": int(train.sum()),
+            "n_test": int(test.sum()),
+            "error": info["error"],
+            "H": H,
+        })
+
+    if np.any(labels < 0):
+        raise RuntimeError("Some rows were never assigned a held-out label")
+    return labels, W_heldout, fold_info

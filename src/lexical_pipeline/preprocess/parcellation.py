@@ -46,6 +46,94 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 
+def load_parcellation(bids_root, reference, *, processing='center',
+                      atlas='aparc2009s', subjects=None):
+    """Read the parcellation CSVs this module writes, for one ROI method.
+
+    Parameters
+    ----------
+    bids_root : str
+    reference : str
+        Referencing scheme, e.g. ``'car'`` -- this is the ``datatype`` folder.
+    processing : str
+        ROI method to pin: ``'center'`` or ``'<N>mm'``. Keyword-only and
+        **required**; there is deliberately no ``None`` escape hatch.
+    atlas : str
+        File ``suffix``, default ``'aparc2009s'``.
+    subjects : list[str] or None
+        Restrict to these subject ids; ``None`` reads every subject found.
+
+    Returns
+    -------
+    pd.DataFrame
+        Concatenated rows, one per electrode. Columns depend on the ROI method;
+        both emit ``subject, name, x, y, z, label, roi, hemi``. Coordinates are
+        native subject space **in metres** (multiply by 1000 for mm).
+
+    Raises
+    ------
+    ValueError
+        If ``processing`` is None/empty, or if ``name`` is not unique after
+        concatenation.
+    FileNotFoundError
+        If no CSVs match.
+
+    Notes
+    -----
+    ``main()`` writes ``proc-center`` and ``proc-<N>mm`` side by side, so an
+    unpinned glob would concatenate both and silently double every electrode.
+    Pinning is a convention; the ``name``-uniqueness check below is the check
+    that actually catches a stale file (and also catches two subjects sharing a
+    contact name).
+
+    This reader does not call ``process_parc`` -- ROI-scheme collapsing stays in
+    the drivers' ``decoding/parc_utils.py``.
+    """
+    if not processing:
+        raise ValueError(
+            "processing must pin a ROI method ('center' or '<N>mm'); "
+            "an unpinned read would concatenate proc-center with proc-<N>mm "
+            "and silently double every electrode"
+        )
+
+    parc_path = BIDSPath(
+        root=os.path.join(bids_root, 'derivatives', 'parcellation'),
+        suffix=atlas,
+        datatype=reference,
+        processing=processing,
+        extension='.csv',
+        check=False,
+    )
+    files = list(parc_path.match())
+    if subjects is not None:
+        wanted = {str(s) for s in subjects}
+        files = [f for f in files if f.subject in wanted]
+    if not files:
+        raise FileNotFoundError(
+            f"No parcellation CSVs for proc-{processing} under "
+            f"{parc_path.root}/sub-*/{reference}/. Run preprocess/parcellation.py "
+            f"with --roi_method {processing}, or pass a method that exists on "
+            f"disk (e.g. 3mm)."
+        )
+
+    parc = pd.concat([pd.read_csv(f) for f in files], ignore_index=True)
+
+    duplicated = parc['name'][parc['name'].duplicated()].unique()
+    if len(duplicated):
+        raise ValueError(
+            f"Parcellation 'name' is not unique across {len(files)} file(s) for "
+            f"proc-{processing}: {len(duplicated)} duplicate(s), e.g. "
+            f"{sorted(duplicated)[:5]}. A stale parcellation file beside the "
+            f"pinned one is the usual cause."
+        )
+
+    logger.info(
+        f"Loaded {len(parc)} electrodes from {len(files)} proc-{processing} "
+        f"parcellation file(s)"
+    )
+    return parc
+
+
 def tkr_ras_to_voxel(tkr_ras_mm, image):
     """Convert FreeSurfer surface RAS (tkRAS, mm) to continuous voxel IJK.
 
