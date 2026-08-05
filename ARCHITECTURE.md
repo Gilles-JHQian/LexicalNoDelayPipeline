@@ -58,6 +58,8 @@ src/lexical_pipeline/
 
   stats/                            Group/permutation statistics
     hga.py                          Trial outlier removal + windowed permutation-cluster w/ extent growth
+    timing.py                       Duration / equivalent width / decay / peak readout of a time series
+    permutation.py                  Within-group shuffle indices, (r+1)/(B+1) p-values, BH-FDR
 
   rerp/                             Overlap-corrected regression-ERP (rERP / "unfold") GLM
     io.py                           Continuous HG extraction + pooled pre-Cue baseline z-score
@@ -74,6 +76,7 @@ src/lexical_pipeline/
 
   decomposition/                    Latent-factor math (dataset-agnostic, raw-numpy-in/out)
     nmf.py                          Classical NMF + non-negativity handling
+    projection.py                   Project single trials onto a FIXED basis (soft / hard / NNLS)
     semi_nmf.py                     Semi-NMF (W>=0, H real) via k-means init + closed-form H
     sca.py                          Sparse Component Analysis (glaserlab/sca; torch, lazy)
     slice_tca.py                    sliceTCA on (trial,elec,time) tensors (Richardson fork; torch+lightning, lazy)
@@ -360,6 +363,55 @@ the `diff_*` contrast scripts).
   the source of some pre-stim significance leakage — the growth walks left out of
   the window edge whenever the edge sample is significant.)*
 
+### `timing.py`
+How long a response lasts, as opposed to where it peaks. `rerp/readout.py` gives
+peak amplitude, peak latency, a *rising* 50 %-of-peak latency and an area, but has
+no falling edge and no width; three modules grow contiguous suprathreshold runs
+internally (`decoding/decoder.py`, `rerp/sig.py`, `rerp/group.py`) but all convert
+them straight to cluster mass. Everything here vectorizes over arbitrary leading
+axes — pass `(n_trials, n_times)` or `(n_trials, k, n_times)`.
+- **`smooth_gaussian(y, fs, sigma_s)`** — kernel width in seconds. Smooth the
+  *whole* trace, not a pre-cropped window: a truncated kernel biases the first and
+  last ~3σ of the segment, which is where an onset-locked response lives.
+- **`contiguous_runs(mask, min_len)`** — the public run finder the three private
+  ones above never exposed. Returns per-run `row/start/stop/length` plus a
+  `run_at` sample→run map, all vectorized (no per-row Python loop).
+- **`reference_level(y, times, window)`** — median level and a *successive-
+  difference* MAD scale, so slow drift or a task-driven DC offset in the reference
+  segment does not inflate the scale. Deliberately not named "baseline": in a
+  landmark-locked epoch the pre-landmark segment is usually still task-driven.
+- **`peak_metrics(y, times, peak_stat)`** — amplitude (`'p95'` default, `'max'`
+  optional), argmax latency, and a fractional-area latency that is stable where
+  the argmax is not.
+- **`threshold_duration(...)`** — the suprathreshold segment. `mode='fraction'`
+  (θ = ref + f·(peak − ref)) is scale-free and therefore comparable across
+  signals whose units differ; `mode='sd'` and `mode='absolute'` are also
+  available. `min_len_s` drops slivers, `pick='peak'` selects the run holding the
+  argmax. Returns `censored_left/right` when a run touches a window edge — such a
+  duration is a **lower bound, not a measurement** — and `degenerate` when the
+  threshold rule itself has no meaning (a trace whose peak does not exceed its
+  reference; a collapsed scale). Degenerate rows return NaN: without that guard
+  `y >= θ` is True everywhere the moment θ collapses onto the reference, and a
+  flat trace is reported as the *longest possible* duration.
+- **`equivalent_width`**, **`decay_time`**, **`timing_readout`** (all of the
+  above at once). `decay_time ≡ onset + duration` — never model it beside
+  `duration`.
+- Missing is always NaN, never 0. "No suprathreshold segment" is a measurement
+  failure, not a zero-length response, and zero-coding it puts a spike of exact
+  zeros at the bottom of a predictor precisely on the lowest-SNR trials.
+
+### `permutation.py`
+Trial-level designs with a subject/session/block factor need a different
+exchangeability unit from the fold-level sign flips in `decoding/decoder.py` and
+`rerp/group.py`. Index generation and p-value assembly only; fitting belongs to
+whoever owns the model.
+- **`within_group_permutation_indices(groups, n_perm)`** — permutations that stay
+  inside each group level, optionally excluding the identity.
+- **`permutation_pvalue(obs, null, alternative)`** — the `(r+1)/(B+1)` form
+  (Phipson & Smyth 2010), so the estimator can never return exactly 0. Non-finite
+  null draws (failed refits) are dropped and counted.
+- **`benjamini_hochberg(pvalues, alpha)`** — step-up FDR, monotone q-values.
+
 ---
 
 ## `rerp` — overlap-corrected regression-ERP (rERP / "unfold") GLM
@@ -573,6 +625,49 @@ deps are imported lazily.
   > synthetic and real data, and `stability_ari` reads 1.000 at every k — on the
   > 27-subject cohort *and* on pure random noise. Use `nmf_bootstrap_stability`,
   > which resamples the data instead (planted 1.000 vs noise 0.168).
+- **`projection.py`** — read out what each component did on an *individual trial*,
+  with `W` held **fixed**. A different problem from fitting, and one `nmf.py` does
+  not cover: `NMF.transform` solves `x_row ≈ w_row · H` for a new *electrode*, whereas
+  a trial readout is the transpose problem `x(t) ≈ W · h(t)` for a new *time point*.
+  `project_trials(X, W, method=…)` takes `(n_trials, n_channels, n_times)` and
+  returns `(n_trials, k, n_times)`:
+  - `'soft'` — weighted channel mean, weights `W[:, c]`. Stays in the data's own
+    units, but carries whatever variance the components share: when
+    `cos(W[:,a], W[:,b])` is large, component *a*'s trace contains a lot of *b*.
+  - `'hard'` — equal-weight mean over the channels component *c* wins (optionally
+    gated on a per-channel dominance).
+  - `'nnls'` — the strict projection `argmin_{h≥0} ‖x(t) − W h‖²`, the only one of
+    the three that removes the shared variance and the only one whose estimand is
+    defined by the model that produced `W`.
+
+  None is "the" right answer; run all three and report the disagreement. NaN is
+  treated as **missing, never as zero** — the weights are renormalized over the
+  channels present on that trial. Whole trial-channel NaN cells (the usual output
+  of `stats.hga.trial_level_outlier_removal`) make the valid channel set constant
+  in time within a trial, so one design matrix per trial suffices; that is checked,
+  not assumed, and a channel whose NaN pattern varies within a trial is dropped and
+  reported.
+
+  For `k ≤ 6` the NNLS path enumerates the `2^k` candidate supports and selects the
+  one satisfying primal (`h_S ≥ 0`) and KKT-dual feasibility, in batched solves
+  rather than an iterative loop per row. The empty support is a genuine candidate
+  (the solution whenever `Wᵀx ≤ 0`), not an edge case. Measured against
+  `scipy.optimize.nnls` on the 22-subject UP workload: agreement **≤ 1.9e-15**,
+  speed **~9×** (0.25 s vs 2.2 s for 3×40 960 solves). *Note the speed argument is
+  modest — `scipy.optimize.nnls` is compiled Lawson–Hanson. The real reasons are
+  exactness, determinism under ties, and that it stays free across the ~50× rerun
+  multiplier of robustness and frame-swap arms.*
+
+  Two basis diagnostics live here because they decide whether a projection is a
+  measurement at all: `component_purity(W)` (the share of a component's weight held
+  by the channels it wins — near 0 means a `'soft'` trace for that component is
+  built entirely out of the *other* components' channels, which is invisible in the
+  trace itself) and `component_identifiability(W)` (`‖P⊥w_c‖²`, the inverse-variance
+  of the least-squares estimate of that component, plus the column cosines and
+  condition number). `row_l2_scale(V_raw)` inverts
+  `l2_normalize_rows(rectify(V_raw))` to recover the per-electrode amplitudes a
+  row-normalized fit discarded, which makes an amplitude-restored basis available
+  as a robustness arm.
 - **`semi_nmf.py`** — Semi-NMF (Ding, Li & Jordan 2010): `V ≈ WH` with `W ≥ 0` and
   **H real-valued** (represents below-baseline deflections without NMF's
   negative-handling). `run_semi_nmf(V, k, max_iter, tol, random_state, eps,

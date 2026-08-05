@@ -2,6 +2,77 @@
 
 All notable changes to the `lexical_pipeline` kernel. Newest first.
 
+## 2026-08-04 — fixed-basis single-trial projection, timing readout, within-group permutation (`feat/nmf-single-trial-timing`)
+
+### Added
+
+- `decomposition/projection.py`: `project_trials(X, W, method='soft'|'hard'|'nnls')`
+  reads out what each component did on an individual trial with `W` held fixed —
+  the transpose of what `NMF.transform` solves (`x(t) ≈ W h(t)` for a new time
+  point, not `x_row ≈ w_row H` for a new electrode). Plus `row_l2_scale` (inverts
+  `l2_normalize_rows(truncate_negatives(V_raw))` to recover the per-electrode
+  amplitudes a row-normalized fit discarded), `component_purity` and
+  `component_identifiability`.
+  All NaN-aware: NaN is **missing, not zero**, and the weights are renormalized
+  over the channels present on that trial. Verified the difference matters —
+  zero-filling and renormalizing disagree by far more than tolerance on a trial
+  with 25 % of channels NaN.
+- `stats/timing.py`: `smooth_gaussian`, `contiguous_runs`, `reference_level`,
+  `peak_metrics`, `threshold_duration`, `equivalent_width`, `decay_time`,
+  `timing_readout`. All vectorized over arbitrary leading axes.
+- `stats/permutation.py`: `within_group_permutation_indices`,
+  `permutation_pvalue` (the `(r+1)/(B+1)` form, so it can never return exactly 0),
+  `benjamini_hochberg`.
+
+### Notes
+
+1. **A degenerate threshold silently inverts the measurement, and the guard is
+   not optional.** With `theta = ref + f·(peak − ref)`, a trace whose peak does
+   not exceed its reference level collapses `theta` onto `ref`, and `y >= theta`
+   is then True at *every* sample — so a flat trial is reported as the **longest
+   possible** duration rather than as no response. `threshold_duration` returns a
+   `degenerate` flag and NaN for those rows (and likewise where `mode='sd'` meets
+   a collapsed scale). Found by the synthetic flat-trace control, not by
+   inspection; a real dataset would have propagated it into a regression as a
+   plausible-looking number.
+2. **Missing is NaN, never 0.** "No suprathreshold segment" is a measurement
+   failure, not a zero-length response. Coding it 0 puts a spike of exact zeros at
+   the bottom of the predictor on precisely the lowest-SNR trials.
+3. **Right-censoring is a returned value, not a footnote.** A run touching a
+   window edge has a duration that is a lower bound; `censored_left/right` say so.
+4. **The NNLS speed claim is ~9×, not "orders of magnitude".** Measured on the
+   22-subject UP Repeat workload (3 × 40 960 solves, k=3, 78–184 channels): exact
+   `2^k` active-set enumeration 0.25 s vs `scipy.optimize.nnls` 2.2 s, agreement
+   ≤ 1.9e-15. `scipy.optimize.nnls` is compiled Lawson–Hanson, so the honest
+   arguments for the enumeration are exactness, determinism under ties (strict
+   `<` with a fixed subset order), and staying free across rerun multipliers.
+   `nnls_backend='scipy'` keeps the reference solver reachable for cross-checks.
+5. **No statsmodels dependency is introduced.** The trial-level LMM that consumes
+   these outputs lives in the analysis repo: its formula is paradigm-specific, and
+   the crossed subject × token fit needs statsmodels' `vc_formula` +
+   constant-group workaround, which is a library limitation rather than
+   mathematics. The kernel is installed `--no-deps`, so a missing import here
+   fails mid-job rather than at install time.
+6. Three private contiguous-run finders already exist (`decoding/decoder.py:452`,
+   `rerp/sig.py:22`, `rerp/group.py:53`), all via `scipy.ndimage.label`. This
+   branch does **not** migrate them onto `stats.timing.contiguous_runs` — that
+   would change existing decoding/rERP outputs. Separate `chore/` if wanted.
+   `rerp/readout.py::_latency_metrics` likewise stays put: it is bound to the
+   rERP `evokeds` contract, and `stats.timing.peak_metrics` is the array-level
+   equivalent, not a replacement.
+
+### Downstream note
+
+The UP analysis `code/post_analysis/nmf_concat_phase/` (analysis repo, branch
+`feature/nmf-single-trial-timing`) imports all three modules — merge this first.
+
+Verified: 52/52 checks, including 9 negative controls (empty-support NNLS branch,
+zero-filling vs NaN-renormalization, time-varying NaN pattern, rank-deficient
+basis, flat-trace degenerate threshold, collapsed-scale `sd` mode, p95 rule on a
+brief pulse, `min_len` sliver at 50 vs 10 ms, `pick='longest'` vs `'peak'`), the
+analytic square-pulse and triangle widths, and `row_l2_scale` reproducing the
+shipped `X` from `V_raw` to 2.9e-08.
+
 ## 2026-08-01 — multi-start NMF + model selection + component naming (`feat/concat-phase-nmf`)
 
 ### Added
