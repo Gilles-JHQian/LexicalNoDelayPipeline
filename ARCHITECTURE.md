@@ -77,6 +77,7 @@ src/lexical_pipeline/
   decomposition/                    Latent-factor math (dataset-agnostic, raw-numpy-in/out)
     nmf.py                          Classical NMF + non-negativity handling
     projection.py                   Project single trials onto a FIXED basis (soft / hard / NNLS)
+    matching.py                     Hungarian component correspondence between two decompositions
     semi_nmf.py                     Semi-NMF (W>=0, H real) via k-means init + closed-form H
     sca.py                          Sparse Component Analysis (glaserlab/sca; torch, lazy)
     slice_tca.py                    sliceTCA on (trial,elec,time) tensors (Richardson fork; torch+lightning, lazy)
@@ -668,6 +669,32 @@ deps are imported lazily.
   `l2_normalize_rows(rectify(V_raw))` to recover the per-electrode amplitudes a
   row-normalized fit discarded, which makes an amplitude-restored basis available
   as a robustness arm.
+- **`matching.py`** — put two decompositions' components into correspondence, so a
+  per-subject fit can be compared to a group template. `match_components(H_query,
+  H_reference)` uses `scipy.optimize.linear_sum_assignment` for the globally optimal
+  one-to-one assignment. Greedy matching (the pre-existing convention in the analysis
+  repo) is not merely suboptimal: taking the best available pair each round lets one
+  strong-but-wrong pairing force a later swap — measured on a constructed 3×3 case,
+  greedy totals 1.900 where Hungarian totals 2.570. The greedy result is returned
+  alongside, and `greedy_agrees` is a free ambiguity diagnostic.
+
+  **Match the temporal factors, not the spatial ones**: two subjects' loadings live on
+  different electrodes and are not comparable, and even on shared rows their agreement
+  is a consequence of temporal agreement rather than independent evidence for it.
+  NMF is non-negative, so there is no sign ambiguity and no sign flipping is applied;
+  after `normalize_nmf_factors` the H rows are unit-L2, so the cosine is a plain inner
+  product (rows are renormalized defensively anyway). Per-block similarities are
+  reported as a diagnostic — they localize *where* a subject diverges — but the
+  **assignment always uses the full feature vector**, since assigning per block would
+  let different blocks pick different correspondences, which is the ambiguity a
+  concatenated design exists to remove.
+
+  `similarity_null_pvalue` turns a null distribution into a per-component p-value:
+  any two smooth non-negative curves have a high cosine, and what counts as high
+  depends on how many rows the fit had, so a fixed threshold is not defensible on its
+  own. It also documents the resolution constraint — with B draws the smallest
+  attainable p is 1/(B+1), so B=50 cannot clear Benjamini-Hochberg at q=0.05 across
+  21 subjects no matter what the data say.
 - **`semi_nmf.py`** — Semi-NMF (Ding, Li & Jordan 2010): `V ≈ WH` with `W ≥ 0` and
   **H real-valued** (represents below-baseline deflections without NMF's
   negative-handling). `run_semi_nmf(V, k, max_iter, tol, random_state, eps,
