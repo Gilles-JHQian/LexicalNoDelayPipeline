@@ -2,6 +2,44 @@
 
 All notable changes to the `lexical_pipeline` kernel. Newest first.
 
+## 2026-08-04 — Hungarian component matching (`feat/nmf-component-matching`)
+
+### Added
+
+- `decomposition/matching.py`: `match_components`, `cosine_similarity_matrix`,
+  `apply_assignment`, `similarity_null_pvalue`. Globally optimal one-to-one
+  correspondence between two decompositions' temporal factors, for comparing a
+  per-subject fit against a group template.
+
+### Notes
+
+- **Greedy matching is not just suboptimal here, it can be wrong.** Taking the
+  best remaining pair each round lets one strong-but-wrong pairing force a later
+  swap. Measured on a constructed 3x3 similarity matrix: greedy assigns
+  `[0,1,2]` for a total of 1.900, Hungarian assigns `[1,0,2]` for 2.570. The
+  greedy result is returned alongside and `greedy_agrees` is a free ambiguity
+  diagnostic -- the two differ exactly when a subject's components are ambiguous.
+- **Match the temporal factors, not the spatial ones.** Two subjects' loadings
+  live on different electrodes and are not comparable at all; even restricted to
+  shared rows, their agreement follows from temporal agreement rather than being
+  independent evidence for it.
+- **The assignment uses the full feature vector, never per block.** Per-block
+  similarities are reported as a diagnostic (they localize where a subject
+  diverges), but assigning per block would let different blocks choose different
+  correspondences -- the exact ambiguity a concatenated design exists to remove.
+- **A fixed similarity threshold is not defensible.** Any two smooth non-negative
+  curves have a high cosine, and what counts as high depends on the number of
+  rows in the fit. `similarity_null_pvalue` scores against a null and documents
+  the resolution constraint: with B draws the smallest attainable p is 1/(B+1),
+  so B=50 cannot clear BH at q=0.05 over 21 subjects whatever the data say.
+- NMF is non-negative: no sign ambiguity, no sign flipping. After
+  `normalize_nmf_factors` the H rows are unit-L2 so the cosine is an inner
+  product; rows are renormalized defensively regardless.
+
+Verified: 12/12 checks, including the constructed greedy-vs-Hungarian trap, a
+pure-permutation recovery, the runner-up gap on near-degenerate components, and
+the B=50 resolution bound.
+
 ## 2026-08-04 — fixed-basis single-trial projection, timing readout, within-group permutation (`feat/nmf-single-trial-timing`)
 
 ### Added
