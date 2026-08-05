@@ -2,6 +2,34 @@
 
 All notable changes to the `lexical_pipeline` kernel. Newest first.
 
+## 2026-08-05 — timing readout accepts an external reference level and scale (`feat/timing-external-reference`)
+
+### Changed
+
+- `stats/timing.py`: `threshold_duration` and `timing_readout` gain `reference=`
+  and `reference_sd=`. When given they override the within-epoch
+  `reference_window` estimate.
+
+### Notes
+
+The within-epoch reference silently fails whenever the pre-landmark segment is
+not a resting period -- which is the normal case for an epoch locked to a
+mid-trial landmark. Demonstrated on a synthetic square pulse riding on a
+per-trial DC offset that only the pre-landmark samples carry: the within-epoch
+reference returns the wrong width for two trials and **degenerate/NaN** for the
+third (its threshold collapses onto the elevated reference), while an external
+reference recovers the analytic 0.4 s width for all three.
+
+This is not hypothetical for the UP dataset it was added for: the offset-locked
+`Delay` epoch's pre-landmark samples are still inside the stimulus for the median
+trial (token duration median 0.82 s), so a reference taken there measures the
+stimulus response rather than a resting level. The separately recorded pre-Cue
+baseline epoch gives an uncontaminated level on the same scale.
+
+Backward compatible: without the new arguments the behaviour is unchanged
+(12/12 regression checks pass, including the analytic square-pulse and triangle
+widths, the degenerate-threshold guard, censoring, and `min_len` selection).
+
 ## 2026-08-04 — Hungarian component matching (`feat/nmf-component-matching`)
 
 ### Added

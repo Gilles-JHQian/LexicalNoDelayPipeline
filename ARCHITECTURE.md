@@ -384,7 +384,13 @@ axes — pass `(n_trials, n_times)` or `(n_trials, k, n_times)`.
 - **`peak_metrics(y, times, peak_stat)`** — amplitude (`'p95'` default, `'max'`
   optional), argmax latency, and a fractional-area latency that is stable where
   the argmax is not.
-- **`threshold_duration(...)`** — the suprathreshold segment. `mode='fraction'`
+- **`threshold_duration(...)`** — the suprathreshold segment. `reference=` /
+  `reference_sd=` accept a level and scale measured **outside** this epoch,
+  overriding `reference_window`; use them whenever the pre-landmark segment is
+  not a resting period (an epoch locked to a mid-trial landmark, where those
+  samples are still task-driven), since a contaminated reference does not merely
+  bias the threshold — it can collapse it onto the signal and make the row
+  degenerate. `mode='fraction'`
   (θ = ref + f·(peak − ref)) is scale-free and therefore comparable across
   signals whose units differ; `mode='sd'` and `mode='absolute'` are also
   available. `min_len_s` drops slivers, `pick='peak'` selects the run holding the
