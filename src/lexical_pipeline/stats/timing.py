@@ -210,6 +210,7 @@ def reference_level(y, times, *, window, robust_sd=True):
 
 
 def threshold_duration(y, times, fs, *, window=None, reference_window=None,
+                       reference=None, reference_sd=None,
                        mode='fraction', fraction=0.5, threshold=None,
                        n_sd=2.0, peak_stat='p95', min_len_s=0.05,
                        pick='peak'):
@@ -225,7 +226,20 @@ def threshold_duration(y, times, fs, *, window=None, reference_window=None,
         Search window. Runs are found only inside it.
     reference_window : (float, float), optional
         Segment used for the reference level (and, in ``'sd'`` mode, the scale).
-        Required unless *mode* is ``'absolute'`` with an explicit *threshold*.
+        Required unless *mode* is ``'absolute'`` with an explicit *threshold*, or
+        *reference* is supplied.
+    reference : array_like, shape (...), optional
+        Reference level supplied from **outside** this epoch, overriding
+        *reference_window*. Use this whenever the pre-landmark segment of the
+        analysed epoch is not a resting period -- e.g. an epoch locked to a
+        mid-trial landmark, where the samples before the landmark are still
+        task-driven and a within-epoch reference is contaminated by the very
+        response being measured. A separately recorded baseline epoch gives an
+        uncontaminated level on the same scale.
+    reference_sd : array_like, shape (...), optional
+        Scale supplied from outside, overriding the within-epoch estimate in
+        ``mode='sd'``. Same reasoning: a scale measured on a contaminated
+        segment is not the signal's noise level.
     mode : {'fraction', 'sd', 'absolute'}
         ``'fraction'`` -- ``theta = ref + fraction * (peak - ref)``. Scale-free,
         so it is comparable across signals whose units differ, and it makes
@@ -269,12 +283,31 @@ def threshold_duration(y, times, fs, *, window=None, reference_window=None,
     seg = arr[:, sl]
     n_rows, n_win = seg.shape
 
-    if reference_window is not None:
-        ref = reference_level(arr, times, window=reference_window)
-        ref_level = np.asarray(ref['level']).reshape(-1)
-        ref_sd = np.asarray(ref['sd']).reshape(-1)
+    # An externally supplied reference wins over the within-epoch estimate: the
+    # caller has a cleaner measurement of the same quantity than this epoch can
+    # provide.
+    if reference is not None:
+        ref_level = np.asarray(reference, dtype=float).reshape(-1)
+        if ref_level.size != n_rows:
+            raise ValueError(
+                f"reference has {ref_level.size} values, expected {n_rows}")
+    elif reference_window is not None:
+        ref_level = np.asarray(
+            reference_level(arr, times, window=reference_window)['level']
+        ).reshape(-1)
     else:
         ref_level = np.zeros(n_rows)
+
+    if reference_sd is not None:
+        ref_sd = np.asarray(reference_sd, dtype=float).reshape(-1)
+        if ref_sd.size != n_rows:
+            raise ValueError(
+                f"reference_sd has {ref_sd.size} values, expected {n_rows}")
+    elif reference_window is not None:
+        ref_sd = np.asarray(
+            reference_level(arr, times, window=reference_window)['sd']
+        ).reshape(-1)
+    else:
         ref_sd = np.full(n_rows, np.nan)
 
     pk = peak_metrics(arr, times, window=window, peak_stat=peak_stat,
@@ -384,6 +417,7 @@ def equivalent_width(y, times, fs, *, window=None, reference=None):
 
 
 def timing_readout(y, times, fs, *, window=None, reference_window=None,
+                   reference=None, reference_sd=None,
                    mode='fraction', fraction=0.5, threshold=None, n_sd=2.0,
                    peak_stat='p95', min_len_s=0.05, pick='peak'):
     """All timing metrics at once: duration, equivalent width, peak, latency.
@@ -398,6 +432,7 @@ def timing_readout(y, times, fs, *, window=None, reference_window=None,
     """
     out = threshold_duration(
         y, times, fs, window=window, reference_window=reference_window,
+        reference=reference, reference_sd=reference_sd,
         mode=mode, fraction=fraction, threshold=threshold, n_sd=n_sd,
         peak_stat=peak_stat, min_len_s=min_len_s, pick=pick)
     pk = peak_metrics(y, times, window=window, peak_stat=peak_stat,
