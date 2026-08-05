@@ -45,6 +45,7 @@ src/lexical_pipeline/
     parcellation.py                 Electrode coords -> a2009s atlas ROI labels (tkRAS->voxel; center or sphere vote)
     preproc_utils.py                Shared tsv/outlier/eeg/muscle helpers for the above
     epoching.py                     Generic epoching + high-gamma-power engine (referencing, save epochs+bands)
+    long_epoch.py                   Cut long windows out of continuous HG (exact grid, drop decoding, splice check)
     tfr.py                          Wavelet scaleogram engine (full freq axis) from epoch(raw) derivatives
 
   lexicon/                          Word/nonword landmark + phonetics utilities
@@ -57,7 +58,7 @@ src/lexical_pipeline/
     confound.py            [branch] "Is a contrast confounded by its own phonetics?" tests
 
   stats/                            Group/permutation statistics
-    hga.py                          Trial outlier removal + windowed permutation-cluster w/ extent growth
+    hga.py                          Trial outlier removal + baseline z-score + windowed perm-cluster w/ extent growth
     timing.py                       Duration / equivalent width / decay / peak readout of a time series
     permutation.py                  Within-group shuffle indices, (r+1)/(B+1) p-values, BH-FDR
 
