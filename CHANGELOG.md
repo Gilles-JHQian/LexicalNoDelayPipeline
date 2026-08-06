@@ -2,6 +2,69 @@
 
 All notable changes to the `lexical_pipeline` kernel. Newest first.
 
+## 2026-08-05 — cut long epochs from continuous high-gamma (`feat/long-onset-epoch`)
+
+### Added
+
+- `preprocess/long_epoch.py`: `cut_epochs_at_rate`, `condition_drop_table`,
+  `expand_to_full_trials`, `assert_no_boundary_crossing`. Support for cutting a
+  whole-trial window out of continuous HG (`rerp.io.load_continuous_hg`) instead
+  of re-epoching, which would need Hilbert padding on both sides and — because
+  `save_epochs_and_bands` writes with `overwrite=True` and does not encode the
+  window in the filename — would overwrite the canonical products.
+- `stats/hga.py`: `zscore_against_baseline(task, baseline, *, outlier_removal,
+  outlier_window, ...)`. The canonical `rescale(mode='zscore')` +
+  `trial_level_outlier_removal` block, lifted out of the driver's
+  `time_perm_bands` so it can be reached without also running that script's
+  unconditional 5000-permutation cluster test. `outlier_window=` restricts the
+  outlier *statistics* to a sub-window (the mask still applies to the whole
+  epoch), so a long product can inherit the canonical window's semantics rather
+  than inventing its own.
+
+### Notes
+
+**`Epochs.resample` is input-length sensitive and it is not a small effect.**
+The default is `method='fft', npad='auto'`, which picks its zero-pad length from
+the input length; FFT resampling is global, so an unlucky pad leaks edge artifact
+through the whole epoch. Scoring three nominally identical 4:1 decimations of one
+subject's high-gamma against the canonical epochs on their shared window:
+
+| `n_in` | `npad='auto'`, FFT | `npad=0` | polyphase |
+|---|---|---|---|
+| 2432 | r = 0.99975 | 0.99975 | 0.99975 |
+| 2434 | r = 0.98702 | — | 0.99868 |
+| 2436 | r = 0.99453 | 0.99975 | 0.99975 |
+
+`cut_epochs_at_rate` therefore uses `method='polyphase'`, the correct tool for an
+integer ratio. Every other reasonable decimation (`scipy.signal.decimate`,
+`resample_poly`, a bare `[::4]` slice of an already-lowpassed envelope) agrees to
+r = 0.99975. This was found the hard way: it presented as the new route failing
+validation against the canonical one, and cost a round of wrong diagnoses (a
+suspected anti-alias transition band at `pre_gamma_fs=512`, then a suspected
+time-stretch) before the resampler itself was the answer.
+
+Two further rules are enforced rather than documented, because both are silent
+when wrong: the cut must be padded by `decim - 1` input samples for the output to
+land on `tmin + k/fs_out` (3 samples is right at 512 Hz and wrong at 1024 Hz), and
+the cut must happen at the native rate, not at `fs_out` — `events_from_annotations`
+rounds each onset to the current sample grid, so cutting at 128 Hz would add
+±3.9 ms of per-trial jitter versus ±0.24 ms on the canonical path.
+
+`condition_drop_table` decodes the drop log rather than using `epochs.selection`,
+which indexes the *full* event array (values up to 1413 for a 160-trial condition
+in the UP dataset) and silently mis-joins when used as a trial index.
+
+Validated on D0028 against the canonical `epoch(band)(power)` + `proc-baseline`
+over their shared window `[−1.0, +1.4921875]`: per-channel r = 0.99975 (p5
+0.99969) on the envelope; component traces across 3 projection methods × 3
+components all at trial-averaged r ≥ 0.99977 with residual/signal ≤ 0.023 and
+single-trial 5th-percentile r ≥ 0.9980; and the downstream timing readout
+unchanged — median |Δduration| and |Δpeak latency| of 0.0 ms in all 9 cells, with
+missingness identical. 26 synthetic checks cover the grid rule at four input
+rates, both refusal paths, drop decoding, NaN re-expansion, splice detection, and
+`zscore_against_baseline` reproducing the canonical block bit-for-bit
+(max|Δ| = 0).
+
 ## 2026-08-05 — timing readout accepts an external reference level and scale (`feat/timing-external-reference`)
 
 ### Changed

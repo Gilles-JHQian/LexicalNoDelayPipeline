@@ -169,3 +169,93 @@ def windowed_cluster_with_extent(
                     i += 1
 
     return mask, pvals, mask_w, pvals_w
+
+
+def zscore_against_baseline(task_epochs, baseline_epochs, *,
+                            outlier_removal=True, outlier_window=None,
+                            thresh=10.0, sustained_thresh=8.0, copy=False):
+    """Z-score task power against a baseline epoch, then remove outlier cells.
+
+    This is the canonical HGA normalization, lifted out of ``time_perm_bands``
+    so it can be reached without also running that script's unconditional
+    5000-permutation cluster test. The operation itself is unchanged:
+    ``ieeg.calc.scaling.rescale(mode='zscore')``, which pools each channel's
+    baseline over trials *and* time to get one mean and SD per channel, followed
+    by :func:`trial_level_outlier_removal` on the z-scored data -- in that order,
+    because the outlier statistics are only comparable across channels once
+    every channel is on a ~unit-variance scale.
+
+    The baseline is a separate pre-Cue epoch with its own time axis, not the
+    pre-landmark segment of ``task_epochs``. Keeping that distinction is the
+    point: for anything locked to a mid-trial landmark the pre-landmark samples
+    are still inside the trial.
+
+    ``outlier_window`` exists for long epochs. :func:`trial_level_outlier_removal`
+    computes its statistics over whatever time axis it is handed, so a 4.75 s
+    epoch flags a *different* set of trial-channel cells than the 2.5 s canonical
+    window over the same trials -- both because it sees more artifact and because
+    the robust spread is estimated from a different sample. Passing the canonical
+    window here computes the statistics on that sub-window only, so a long
+    product inherits the canonical mask instead of inventing its own. Run it both
+    ways and compare when the difference itself is of interest.
+
+    Parameters
+    ----------
+    task_epochs : mne.BaseEpochs
+        Task-power epochs to normalize. Modified in-place unless ``copy=True``.
+    baseline_epochs : mne.BaseEpochs
+        Baseline-power epochs. Consumed by ``rescale``, which modifies its
+        argument, so a copy is taken internally -- callers keep theirs intact.
+    outlier_removal : bool
+        Whether to run :func:`trial_level_outlier_removal` after z-scoring.
+    outlier_window : tuple of (float, float), optional
+        ``(tmin, tmax)`` over which to compute the outlier statistics. The mask
+        is applied to the full epoch either way; only the statistics are
+        restricted. None uses the whole epoch.
+    thresh, sustained_thresh : float
+        Passed to :func:`trial_level_outlier_removal`.
+    copy : bool
+        If True, operate on a copy of ``task_epochs``.
+
+    Returns
+    -------
+    epochs : mne.BaseEpochs
+        The z-scored (and optionally cleaned) epochs.
+    mask : ndarray of bool, shape (n_trials, n_channels)
+        Trial-channel cells that were set to NaN. All-False when
+        ``outlier_removal=False``.
+    """
+    from ieeg.calc.scaling import rescale
+
+    if copy:
+        task_epochs = task_epochs.copy()
+    # rescale() mutates the baseline it is given; hand it a copy so the caller
+    # can reuse the same baseline object for another phase.
+    rescale(task_epochs, baseline_epochs.copy(), mode='zscore', copy=False)
+
+    data = task_epochs.get_data(copy=False)
+    mask = np.zeros(data.shape[:2], dtype=bool)
+    if not outlier_removal:
+        return task_epochs, mask
+
+    if outlier_window is None:
+        trial_level_outlier_removal(task_epochs, thresh=thresh,
+                                    sustained_thresh=sustained_thresh)
+        return task_epochs, np.isnan(data).all(axis=2)
+
+    # Compute the statistics on the sub-window, then apply the resulting mask to
+    # the full epoch. Running the detector on a cropped copy and reading its NaNs
+    # keeps a single implementation of the robust-z rule.
+    probe = task_epochs.copy().crop(tmin=outlier_window[0],
+                                    tmax=outlier_window[1])
+    trial_level_outlier_removal(probe, thresh=thresh,
+                                sustained_thresh=sustained_thresh)
+    mask = np.isnan(probe.get_data(copy=False)).all(axis=2)
+    n_bad = int(mask.sum())
+    if n_bad:
+        logging.info(
+            f"  Outlier statistics restricted to [{outlier_window[0]}, "
+            f"{outlier_window[1]}] s: NaN {n_bad}/{mask.size} trial-channel "
+            f"cells ({100 * n_bad / mask.size:.2f}%) over the full epoch")
+        data[mask] = np.nan
+    return task_epochs, mask
