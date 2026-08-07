@@ -300,3 +300,78 @@ def assert_no_boundary_crossing(raw, onsets, tmin, tmax, *,
     logger.info('%s no boundary crossings over [%s, %s] for %d trials (%d '
                 'zero-duration boundaries present)',
                 label or 'boundary check:', tmin, tmax, len(onsets), int(hit.sum()))
+
+
+def relock_to_landmark(Y, times, fs, landmark, *, out_window):
+    """Re-align each trial to its own landmark, by shifting rather than re-cutting.
+
+    Once a whole trial is in hand, locking to a different landmark is a per-trial
+    integer shift of an array that is already on disk -- there is no reason to go
+    back to the continuous data and cut again. Output sample *k* of trial *i*
+    holds the input value at ``out_window[0] + k/fs + landmark[i]``.
+
+    **Shifts are rounded to the nearest sample, never interpolated.** At 128 Hz a
+    landmark can miss the grid by at most half a sample (3.9 ms); resampling each
+    trial onto its own sub-sample offset would instead give every trial a
+    slightly different effective smoothing kernel, which is a per-trial filter
+    difference masquerading as data.
+
+    **Out-of-range samples are NaN, not zero.** A trial whose window runs past the
+    end of the epoch has no data there, and zero is a legal value for z-scored
+    activity; filling with it would be read as a measurement. Trials whose
+    landmark is itself missing come back entirely NaN.
+
+    Parameters
+    ----------
+    Y : array_like, shape (n_trials, n_times)
+        Data on the axis given by *times*.
+    times : array_like, shape (n_times,)
+        Uniformly spaced time axis of *Y*, seconds.
+    fs : float
+        Sampling rate of *times*, Hz.
+    landmark : array_like, shape (n_trials,)
+        Per-trial landmark time on the *times* axis. NaN is allowed.
+    out_window : tuple of (float, float)
+        ``(lo, hi)`` of the output axis, relative to the landmark. Both edges
+        must land on the ``1/fs`` grid. Keyword-only and required: a default here
+        would silently decide how much of each trial survives the shift.
+
+    Returns
+    -------
+    Y_out : ndarray, shape (n_trials, n_out)
+    t_out : ndarray, shape (n_out,)
+        ``lo + k/fs``, with the last sample exactly at ``hi``.
+    coverage : ndarray, shape (n_out,)
+        Fraction of trials with real data at each output sample. Crop to where
+        this is 1.0 rather than publishing a window whose trial set shrinks with
+        time -- a shrinking set is a selection on whatever drives the landmark.
+
+    Raises
+    ------
+    ValueError
+        If ``out_window`` does not land on the sampling grid. Fatal rather than
+        rounded, matching :func:`cut_epochs_at_rate`: a window edge that is off
+        the grid yields an axis whose last sample is not where the caller asked,
+        and nothing downstream can see that.
+    """
+    Y = np.asarray(Y, dtype=float)
+    times = np.asarray(times, dtype=float)
+    lm = np.asarray(landmark, dtype=float)
+    if Y.shape[0] != lm.shape[0]:
+        raise ValueError(f'Y has {Y.shape[0]} trials but landmark has {lm.shape[0]}')
+    lo, hi = float(out_window[0]), float(out_window[1])
+    span = (hi - lo) * fs
+    if abs(span - round(span)) > 1e-9:
+        raise ValueError(
+            f'out_window [{lo}, {hi}] spans {span:.6f} samples at {fs} Hz, not a '
+            f'whole number. Choose edges that are multiples of 1/{fs} s.')
+    n_out = int(round(span)) + 1
+    t_out = lo + np.arange(n_out) / float(fs)
+
+    base = np.round((t_out - times[0]) * fs).astype(np.int64)
+    idx = base[None, :] + np.round(np.nan_to_num(lm) * fs).astype(np.int64)[:, None]
+    ok = (idx >= 0) & (idx < len(times)) & np.isfinite(lm)[:, None]
+    out = np.full((len(Y), n_out), np.nan)
+    rows = np.broadcast_to(np.arange(len(Y))[:, None], idx.shape)
+    out[ok] = Y[rows[ok], np.clip(idx, 0, len(times) - 1)[ok]]
+    return out, t_out, ok.mean(axis=0)

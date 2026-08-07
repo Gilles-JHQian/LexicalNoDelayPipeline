@@ -2,6 +2,76 @@
 
 All notable changes to the `lexical_pipeline` kernel. Newest first.
 
+## 2026-08-07 — per-timepoint partial correlation with a permutation null (`feat/time-resolved-regression`)
+
+### Added
+
+- `stats/timeresolved.py`: `residual_maker`, `partial_corr_over_time`,
+  `partial_corr_over_time_perm`, `group_t_curve`, `accumulate_group_t`. Given
+  `(n_trials, n_times)` data and a per-trial behavioural scalar, returns the
+  partial correlation between them at every time point, controlling for per-trial
+  covariates, plus a permutation null shaped for a cluster test over time.
+- `preprocess/long_epoch.py`: `relock_to_landmark`. Re-aligns each trial to its
+  own landmark by an integer sample shift. Out-of-range samples are NaN, never 0,
+  and the returned `coverage` says where the trial set is still complete.
+
+### Notes
+
+**Frisch-Waugh-Lovell is what makes this cheap, and it is exact.** The
+residual-maker depends on neither the time point nor the permutation, so it is
+built once and the whole `n_times x n_perm` grid of correlations becomes two
+matrix products. Measured on the UP cohort at realistic scale (22 subjects x 3
+components x 3 projection methods = 186 cells, B = 10000): **21.8 s total, 49 MB
+peak**. The naive route — one small OLS per (time point, permutation) — is about
+1.2e9 solves. This is a formulation difference, not an approximation: verified
+against an independent full-OLS fit at 12 random time points, max |delta| =
+5.6e-16.
+
+The identity breaks under any regularization, a missing intercept, residualizing
+only one side (that gives the semi-partial correlation), or mismatched row sets.
+All four are asserted or refused rather than documented.
+
+**The masked route exists because a time-varying valid set has no single
+projection.** Blanking each trial after its own response, or gating on a
+predictor that is zero for part of the window, makes the surviving trial set move
+with `t`. That case goes through a closed-form partial correlation built from
+masked second moments instead, which is a few times slower and agrees with the
+fast route to 1.5e-15 when the mask is all-True.
+
+**The permutation permutes once and recomputes the whole time course.** `Y` is
+never touched, so each null curve inherits the observed curve's temporal
+autocorrelation exactly (measured lag-1 autocorrelation of the null curves 0.951
+on a smooth synthetic predictor) — which is what makes it a legal input to a
+cluster-mass test. Permuting independently per time point would whiten the null
+and make everything significant.
+
+**`accumulate_group_t` exists for a memory reason with a correctness rider.**
+Materializing `(n_subjects, n_perm, n_times)` costs about 1 GB at
+22 x 10000 x 609; the group t needs only the sum and sum of squares across
+subjects, both of which accumulate, so subjects are processed one at a time and
+discarded (~97 MB). It **raises** if a subject is finite for some permutations
+and not others at the same time point: the validity mask is a property of the
+neural data, which permutation does not touch, so that pattern means the caller
+has let the mask depend on the response.
+
+`relock_to_landmark` refuses an off-grid `out_window`, matching
+`cut_epochs_at_rate`. This was caught by the synthetic checks: a window edge that
+is not a multiple of `1/fs` silently produced an axis whose last sample was
+3.1 ms from where it was asked for, and nothing downstream could see it.
+
+33 synthetic checks pass, covering the FWL identity against independent OLS, the
+two routes against each other, NaN and time-varying masks, null centring and
+uniformity under a true null (mean z = -0.0005, fraction p<0.05 = 0.055), the
+streaming accumulator against a materialized stack (7.1e-15), and the relock
+grid.
+
+`ieeg.calc.stats.ridge_nd` is deliberately **not** used: it is absent from the
+installed `ieeg` 0.7.0 (it exists only in a source checkout), its `alpha`
+defaults to 1.0 and is added to unnormalized sums of squares, its `score='r2'`
+returns the full-model R-squared rather than the partial one, and with two or
+more features `score='corr'` gives the multiple correlation, not the partial
+correlation of the term of interest.
+
 ## 2026-08-05 — cut long epochs from continuous high-gamma (`feat/long-onset-epoch`)
 
 ### Added
