@@ -2,6 +2,52 @@
 
 All notable changes to the `lexical_pipeline` kernel. Newest first.
 
+## 2026-08-09 — cross-bin shuffled UP landmark, for the UPShuffle null control (`feat/up-shuffle-alignment`)
+
+Linear **JIA-44**. Pairs with the UP driver's branch of the same name, which does
+the epoching and the runs (merge this first).
+
+### Added
+
+- `lexicon/up_alignment.py`: `load_up_bins`, `load_up_indices`,
+  `shuffle_up_indices(stim_csv, *, seed)`, `read_up_offset_map(csv_path)`.
+  `shuffle_up_indices` pairs the early-bin and late-bin tokens by one random
+  bijection and exchanges their `uniqueness_point` indices, returning the new
+  `token -> index` map plus a per-token audit record (`up_index_true`,
+  `up_index_new`, `donor_token`).
+
+### Changed
+
+- `lexicon/up_alignment.py`: `load_up_offsets` takes a keyword-only `up_index`
+  overriding the CSV's index per token. `up_index=None` is the existing path,
+  byte-for-byte (asserted in the driver's generator).
+
+### Notes
+
+**Shuffling the index, not the offset in seconds, is what makes the null usable.**
+The borrowed index is still resolved through the token's OWN forced-alignment
+file, so the wrong landmark lands on one of that token's real phoneme onsets --
+verified for all 80 UP tokens. Shuffling seconds directly would drop landmarks
+mid-phoneme or outside the word, which is why the alternatives considered in
+JIA-44 were rejected.
+
+**A bijection, not sampling with replacement**, so each bin receives the other
+bin's index pool exactly, with no resampling drift. Measured at `seed=0` on the
+UP stimulus set: `early` gets `{4:3, 5:1, 6:5, 7:28, 8:2, 9:1}` and `late` gets
+`{4:33, 5:5, 6:1, 7:1}` -- an exact exchange. Group landmark means swap (early
+0.312 -> 0.566 s, late 0.587 -> 0.323 s), so the early/late separation goes from
++0.274 s to -0.242 s.
+
+This is a CROSS-group exchange. `stats/permutation.within_group_permutation_indices`
+permutes *inside* each block and would leave every index in its own bin -- the
+docstring says so, because it is the obvious wrong thing to reuse.
+
+`cut_up_aligned_epochs` is untouched: it consumes a `token -> offset` dict, so the
+null is just a different dict. `read_up_offset_map` exists so a job can read a
+frozen, committed map instead of recomputing -- the UP landmark used to be resolved
+from the git working tree mid-run, and a branch checkout during a job silently
+changed it (JIA-43 lost a run that way).
+
 ## 2026-08-07 — per-timepoint partial correlation with a permutation null (`feat/time-resolved-regression`)
 
 ### Added
