@@ -13,6 +13,13 @@ Dataset-agnostic: all stimulus paths are passed in by the caller (the per-datase
 driver supplies them from ``dataset.toml``). Mirrors the per-trial event-shifting
 used for the Delay phase in the epoching engine, but shifts by the UP-phoneme
 onset instead of the stimulus duration.
+
+Also builds the UPShuffle null control: ``shuffle_up_indices`` swaps the UP
+phoneme index between the two ``up_bin`` groups so every trial keeps its
+acoustics, identity, lexicality and bin label while its landmark becomes a real
+but wrong one borrowed from the opposite bin. ``cut_up_aligned_epochs`` is
+unchanged by this -- it consumes whatever ``token -> offset`` mapping it is
+given, so the null is just a different dict.
 """
 import csv
 import logging
@@ -43,13 +50,20 @@ def read_phone_timings(token, ann_dir):
     return out or None
 
 
-def load_up_offsets(stim_csv, ann_dir):
+def load_up_offsets(stim_csv, ann_dir, *, up_index=None):
     """Build ``dict[token -> offset_seconds]`` for UP-aligned epoching.
 
     ``offset`` is the onset time of the UP-th phoneme (relative to stimulus
     onset). When ``UP == n_phonemes + 1`` (word unique only at offset) the
     offset is the end time of the last phoneme (the word offset). Words use UP,
     nonwords use DP -- both are 1-indexed phoneme positions in the same column.
+
+    ``up_index`` optionally overrides the CSV's ``uniqueness_point`` per token
+    (``dict[token -> 1-indexed phoneme position]``). Tokens absent from it keep
+    their CSV value. This is how the UPShuffle null control re-points the
+    landmark: the index changes, but it is still resolved through the token's
+    OWN forced-alignment file, so the offset always lands on a real phoneme
+    onset of that token (or its word offset). Leave it ``None`` for the true UP.
     """
     offsets = {}
     with open(stim_csv, newline="") as f:
@@ -62,11 +76,147 @@ def load_up_offsets(stim_csv, ann_dir):
             if not phones:
                 logger.warning(f"UP offsets: no phone annotation for {token!r}")
                 continue
-            up = int(up_raw)
+            up = int(up_raw) if up_index is None else int(up_index.get(token, up_raw))
             if up <= len(phones):
                 offsets[token] = phones[up - 1][1]      # UP phoneme onset
             else:
                 offsets[token] = phones[-1][2]          # word offset (last end)
+    return offsets
+
+
+def load_up_bins(stim_csv):
+    """Build ``dict[token -> up_bin]`` from the stimulus-properties CSV.
+
+    ``up_bin`` is the DESIGN factor ('early' / 'late' -- the w4/nw4 vs w7/nw7
+    stimulus groups the experiment actually manipulated). It is deliberately NOT
+    re-derived from the computed ``uniqueness_point`` column, so it stays stable
+    when the landmark truth changes.
+    """
+    bins = {}
+    with open(stim_csv, newline="") as f:
+        for row in csv.DictReader(f):
+            token = row.get("content")
+            up_bin = row.get("up_bin", "")
+            if not token or up_bin == "":
+                continue
+            bins[token] = up_bin
+    return bins
+
+
+def load_up_indices(stim_csv):
+    """Build ``dict[token -> uniqueness_point]`` (1-indexed phoneme position)."""
+    indices = {}
+    with open(stim_csv, newline="") as f:
+        for row in csv.DictReader(f):
+            token = row.get("content")
+            up_raw = row.get("uniqueness_point", "")
+            if not token or up_raw == "":
+                continue
+            indices[token] = int(up_raw)
+    return indices
+
+
+def shuffle_up_indices(stim_csv, *, seed):
+    """Swap UP phoneme indices between the two ``up_bin`` groups (UPShuffle null).
+
+    Pairs the early-bin and late-bin tokens by a single random bijection and
+    exchanges their ``uniqueness_point`` indices. Every token therefore keeps its
+    acoustics, identity, lexicality and ``up_bin`` label -- only the landmark
+    index is wrong, and it is wrong by borrowing a real index from the opposite
+    bin. The bijection (rather than sampling with replacement) makes each group
+    receive the other group's index pool exactly, with no resampling drift.
+
+    Shuffling the INDEX rather than the offset in seconds is what keeps the
+    result physically meaningful: ``load_up_offsets(..., up_index=...)`` resolves
+    the borrowed index through the token's own annotation, so the shuffled
+    landmark still sits on one of that token's real phoneme onsets.
+
+    Parameters
+    ----------
+    stim_csv : str    stimulus-properties CSV (needs ``content``, ``up_bin``,
+                      ``uniqueness_point``)
+    seed : int        RNG seed (deterministic; ``np.random.default_rng``)
+
+    Returns
+    -------
+    (dict[str, int], list[dict])
+        token -> shuffled UP index, and a per-token audit record
+        (``content``, ``up_bin``, ``up_index_true``, ``up_index_new``,
+        ``donor_token``) for provenance.
+
+    Notes
+    -----
+    This is a CROSS-group exchange, not a within-group permutation -- do not
+    reach for ``stats.permutation.within_group_permutation_indices``, which
+    permutes inside each block and would leave every index in its own bin.
+    """
+    bins = load_up_bins(stim_csv)
+    indices = load_up_indices(stim_csv)
+
+    groups = {}
+    for token, up_bin in bins.items():
+        if token in indices:
+            groups.setdefault(up_bin, []).append(token)
+    if set(groups) != {"early", "late"}:
+        raise ValueError(
+            f"shuffle_up_indices expects exactly the up_bin values "
+            f"{{'early', 'late'}}, got {sorted(groups)}."
+        )
+    early, late = sorted(groups["early"]), sorted(groups["late"])
+    if len(early) != len(late):
+        raise ValueError(
+            f"shuffle_up_indices needs equally sized bins to pair one-to-one, "
+            f"got early={len(early)} late={len(late)}. Extend this function "
+            f"with an explicit rule before running an unbalanced stimulus set."
+        )
+
+    rng = np.random.default_rng(seed)
+    pairing = rng.permutation(len(late))
+
+    new_index, donor = {}, {}
+    for i, e_token in enumerate(early):
+        l_token = late[pairing[i]]
+        new_index[e_token], donor[e_token] = indices[l_token], l_token
+        new_index[l_token], donor[l_token] = indices[e_token], e_token
+
+    audit = [
+        {
+            "content": token,
+            "up_bin": bins[token],
+            "up_index_true": indices[token],
+            "up_index_new": new_index[token],
+            "donor_token": donor[token],
+        }
+        for token in sorted(new_index)
+    ]
+    return new_index, audit
+
+
+def read_up_offset_map(csv_path, *, token_col="content", offset_col="up_offset_new"):
+    """Read a frozen ``token -> offset_seconds`` map produced ahead of a run.
+
+    Consumes a CSV the caller generated and committed, so an epoching job needs
+    no RNG, no stimulus-properties CSV and no annotation directory at run time.
+    That matters here: the UP landmark used to be resolved from the git working
+    tree mid-run, and a branch checkout during a job silently changed it.
+    """
+    offsets = {}
+    with open(csv_path, newline="") as f:
+        reader = csv.DictReader(f)
+        for col in (token_col, offset_col):
+            if col not in (reader.fieldnames or []):
+                raise ValueError(
+                    f"{csv_path}: expected column {col!r}, found "
+                    f"{reader.fieldnames}."
+                )
+        for row in reader:
+            token = row.get(token_col)
+            raw = row.get(offset_col, "")
+            if not token or raw == "":
+                continue
+            offsets[token] = float(raw)
+    if not offsets:
+        raise ValueError(f"{csv_path}: no usable rows.")
     return offsets
 
 
