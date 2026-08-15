@@ -2,6 +2,98 @@
 
 All notable changes to the `lexical_pipeline` kernel. Newest first.
 
+## 2026-08-15 — shaft-aware bipolar re-referencing (`feat/shaft-aware-bipolar`)
+
+适配 `/hpc/home/jq81/repos/seeg-preprocessing`（`shinanlin/seeg-preprocessing`，
+commits `01fdfe8` / `999ae34`）的 shaft-aware 配对。上游那个文件本来就是本内核
+`save_bipolar_derivative.py` 的下游演化版。**两个 driver 都要跟着改**（同名分支）。
+
+### Added
+
+- **`preprocess/shaft.py`** — 内核里唯一的触点名正则（`SHAFT_RE`）。此前三套并存：
+  bipolar 的 `^(.+?)(\d+)$`、laplacian 的 `([a-zA-Z]+)(\d+)`、parcellation 的
+  `^(.*?)(\d+)$`。提供 `parse_contact` / `group_by_prefix` / `coord_map_from_raw` /
+  `reparse_composite` / `detect_planar` / `segment_shafts` / `linearity_metrics` /
+  `bipolar_channel_name` / `build_bipolar_pairs` / `write_qc_reports` /
+  `write_pair_sidecar` / `read_pair_sidecar`，以及 `BipolarGates`、`BipolarBuildResult`。
+- **配对 sidecar**（产物协议变化）：
+  `derivatives/bipolar/sub-<S>/ieeg/sub-<S>[_acq-<A>]_desc-bipolar_pairs.tsv` + `.json`，
+  记录 bipolar 名 → 两个端点触点的权威映射，以及闸值与 `gates_version`。
+- **QC 表**：`derivatives/qc/bipolar_pairing/sub-<S>_{segments,pairs,skipped,orphans,
+  skipped_prefixes,reparse}.tsv`。
+- `dataset.toml` 新增 `[preproc.bipolar]` 子表；`save_bipolar_derivative` 新增
+  `--config` / `--dry_run` / `--source_pipeline` / `--qc_dir` 及各闸值 CLI。
+
+### Changed
+
+- 配对不再只看名字。流程是：按前缀分组 → 坐标引导的**复合前缀重解析** →
+  **2D 栅格整组跳过** → 距离(20 mm)/转角(60°)/缺坐标**分段** → 段内相邻配对。
+- `parcellation._assign_center` 的端点解析优先读 sidecar，回退才用正则；
+  输出新增 `endpoint_source` 列。sidecar 与 `electrodes.tsv` 不一致 → raise。
+- `epoching.set_laplacian_reference` 改用共享解析器（纯重构，见 Notes）。
+- `save_bipolar_derivative` 无配对时 raise；删掉写死的 `--bids_root` 默认值；
+  `dataset_description.json` 的 `GeneratedBy` 每次刷新并带 `Version`。
+
+### Fixed
+
+- **NaN 坐标绕过所有几何闸门。** `mne_bids/dig.py::_read_dig_bids` 在把 `x` 列转成
+  float 之后才与字符串 `"n/a"` 比较，条件恒真，无定位触点带着 NaN 进 `ch_pos`。
+  于是 `NaN > max_dist_mm` 恒为 False，上游的 `missing_coordinate` 分支是死代码。
+  已落盘的证据：UP D0103 的 `D0103_A1-2`（辅助道，x/y/z 全 NaN）存在于 EDF 与
+  `epoch(bipolar)`，但 parcellation 的 `.dropna()` 把它悄悄删掉——**信号里有、
+  解剖里没有**。现在 `coord_map_from_raw` 在构造时就滤掉。
+- 上游 `build_bipolar_pairs` 里全无坐标的段会让 `np.vstack` 抛
+  `ValueError: need at least one array to concatenate`，而其自身的分段保证这种段存在。
+- 此前无配对时 `raw` 不被替换，**未修改的单极数据被当作 `desc-bipolar` 存盘**且无报错。
+- 米/毫米判定改为整个点云一次决定。上游逐 3-vector 判（`max|xyz| < 10`），
+  会把靠近中线的真实毫米坐标（如 `(2,1,-3)` mm）误乘 1000。
+
+### Notes
+
+**这是真实的解剖学修正，不是重构。** 实测（复现旧算法，8 个已建 UP 被试的通道数
+逐一对上：172/178/179/108/173/98/101/174）：
+
+| | UP（22 被试） | NoDelay（28 被试） |
+| -- | -- | -- |
+| 旧配对数 | 2567 | 3250 |
+| 新配对数 | **2555**（−12） | **3145**（−105） |
+
+已落盘的错误通道举例：`D0130_LTH19-21`（`LTH1` 第 9 触点配 `LTH2` 第 1 触点，
+**34.4 mm**）、`D0130_RHT17-21`（36.7 mm）、`D0024_LTG16-17`（栅格换行，**76.5 mm**）。
+
+**复合前缀重解析是我们相对上游的增量。** 光靠分段修不好：按解析整数排序会让
+`LTH1`/`LTH2` 交错（11..19, 21..29, 110..114, 210..213），`LTH1` 被 `LTH2` 从中间
+劈开，分段只能砍掉错的、无法恢复合法的 `LTH19–LTH110`。坐标重解析后
+`LTH`(PC1=0.624) → `LTH1`(PC1=1.000) + `LTH2`(PC1=1.000)，D0130 因此**新增** 4 个
+物理正确的配对（`LTH19-110` 3.20 mm、`LTH29-210` 3.50 mm、`RHT17-111`、`RHT29-210`）。
+命名沿用**朴素**解析，所以重解析只会新增配对，其余通道名逐字节不变。
+
+**栅格用 `channels.tsv` 的 `type` 列识别，不用几何阈值。** `type == "ECOG"` 且
+触点数 > 8 恰好选中 D0024 `LTG`(32)、D0026 `RTG`(24)/`RPG`(22) 三个真栅格，
+排除 4 触点条状电极和全部深部电极（ECoG 间距中位数 9.55 mm vs sEEG 3.74 mm，无重叠）。
+**代价**：D0026 从 41 个配对降到 **2** 个、D0024 从 21 降到 **9**——这两个被试
+几乎全是栅格加坏道，bipolar 上基本不可用。`planar_allow` 白名单可随时放开。
+
+**无坐标整根跳过**：UP D0103 `A`(2)；NoDelay D0026 `RPF`(2)、D0128 `LAI`(15)/
+`RAI`(18)/`RTMAS`(10)。这些通道本来在 parcellation 里也会被 `.dropna()` 丢掉。
+
+**EDF 16 字符溢出实测为 0**，最长标签恰好 16（`D0130_RHT114-210`、`D0144_LPLes11-12`、
+`D0134_RTEMP11-13`）。曾以为 NoDelay D0134 会溢出——错了，`RSFMEG` 只有 10 个触点，
+`RSFMEG10` 还是坏道，那个 17 字符的名字不可达。所以 `on_name_overflow` 默认 `raise`。
+
+**`set_laplacian_reference` 的重构没有产物可回归验证**：两个 driver 的 `--ref` 都是
+`choices=["car","bipolar"]`，磁盘上不存在 `epoch(lap)`/`epoch(wm)`。对裸触点名新旧
+解析结果逐一相同；旧正则真正的问题是在 `D0024_LTA1` 上匹配出 `("D","0024")`，
+把所有通道并成一根假 shaft。
+
+**坏道信息仍未传进 bipolar derivative**（`channels.tsv` 全是 `status=good`），
+所以 `rerp/io.py` 的 `drop_channels(bads)` 对 bipolar 是空操作、对 CAR 是真删。
+这不是本次引入的，但重建后容易被算到这次头上，记在这里。
+
+**未处理**：`consensus_roi` 产出的 en-dash 跨 ROI 名（如 `STG–MTG`）在
+`decoding/parc_utils.COARSE_LOBE_MAP` 里没有条目，跨 ROI 的 bipolar 对会从所有
+ROI 分析里静默消失。全量 bipolar 分析一定会踩，另开分支处理。
+
 ## 2026-08-09 — cross-bin shuffled UP landmark, for the UPShuffle null control (`feat/up-shuffle-alignment`)
 
 Linear **JIA-44**. Pairs with the UP driver's branch of the same name, which does
