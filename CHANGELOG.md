@@ -2,6 +2,37 @@
 
 All notable changes to the `lexical_pipeline` kernel. Newest first.
 
+## 2026-08-15 — halve peak memory when building the bipolar Raw (`fix/bipolar-memory`)
+
+全量重建时暴露的问题，不是新引入的。50 个被试里 9 个在 64G 上 OOM
+（UP D0086；NoDelay D0065 D0086 D0121 D0128 D0133 D0134 D0140 D0148），
+而且**跑成功的里面也有峰值 60–63G 的**，离上限只差 1–3G——说明是实现本身的
+内存曲线不行，不是个别被试太大。
+
+### Fixed
+
+- `save_bipolar_derivative`：原本 `data_list.append(...)` 逐对累积再
+  `np.vstack`，`data_list` 与 vstack 结果会**同时**各持有一份完整输出，叠在源
+  记录上面（216 道源 + 180 道 × 2 份 ≈ 576 道当量）。改为预分配 + 原地填充、
+  每次只 `get_data` 两道：
+
+  ```python
+  data = np.empty((len(pairs), raw.n_times), dtype=np.float64)
+  for row, (ch1, ch2) in enumerate(pairs):
+      pair_data = raw.get_data(picks=[ch1, ch2])
+      np.subtract(pair_data[0], pair_data[1], out=data[row])
+  ```
+
+  峰值降到 ≈398 道当量（**−31%**）。实测最差的 63.9G → 约 44G。
+  数值与旧写法**逐位相同**（随机数据 `np.array_equal` 断言）。
+- 顺带删掉 `if data_list:` 守卫——上面已在无配对时 raise，这是死代码。
+
+### Notes
+
+重跑后 8 个 OOM 被试里 7 个直接通过。剩下的 NoDelay **D0065**（5.9 GB EDF /
+4 个 run）连 96G 都不够，单独用 256G 跑过。**这个被试以后重跑要记得给够内存。**
+driver 侧 `run_bipolar.sh` 的 `--mem` 已从 64G 提到 96G。
+
 ## 2026-08-15 — shaft-aware bipolar re-referencing (`feat/shaft-aware-bipolar`)
 
 适配 `/hpc/home/jq81/repos/seeg-preprocessing`（`shinanlin/seeg-preprocessing`，
