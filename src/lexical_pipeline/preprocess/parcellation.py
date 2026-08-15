@@ -35,6 +35,7 @@ import pandas as pd
 from importlib.resources import files as _pkg_files
 
 from lexical_pipeline import config as _config
+from lexical_pipeline.preprocess import shaft
 
 # Simple logging: everything INFO and above to stdout
 logging.basicConfig(
@@ -285,6 +286,51 @@ def _load_electrodes(bids_root, subject, description):
     return table.dropna(subset=['x', 'y', 'z']).reset_index(drop=True), paths
 
 
+def _bipolar_endpoints(bids_root, subject, names):
+    """Return ``({bipolar_name: (contact_1, contact_2)}, source)`` for a subject.
+
+    Prefers the pair sidecar written by ``save_bipolar_derivative``, which records the
+    mapping the pairing actually used. Falls back to parsing it back out of the channel
+    name, which is how derivatives built before the sidecar existed have to be read.
+
+    The fallback is only safe for ``<subject>_<shank><n1>-<n2>`` labels. A label shortened
+    to fit EDF's 16-character limit -- especially one with a truncated prefix -- cannot be
+    parsed back, so rather than guess we refuse and say what to do about it.
+    """
+    sidecar = shaft.read_pair_sidecar(bids_root, subject)
+    if sidecar is not None:
+        mapping = {
+            str(r['name']): (str(r['contact_1']), str(r['contact_2']))
+            for _, r in sidecar.iterrows()
+        }
+        missing = sorted(set(names) - set(mapping))
+        extra = sorted(set(mapping) - set(names))
+        if missing or extra:
+            # A stale sidecar is worse than none: it would silently label the wrong
+            # endpoints. Fail instead of falling back.
+            raise ValueError(
+                f"Bipolar pair sidecar for {subject} does not match its electrodes.tsv: "
+                f"{len(missing)} channel(s) absent from the sidecar (e.g. {missing[:3]}), "
+                f"{len(extra)} extra (e.g. {extra[:3]}). Rebuild derivatives/bipolar."
+            )
+        logger.info(f"Resolved {len(mapping)} bipolar endpoints from the pair sidecar")
+        return mapping, 'sidecar'
+
+    unparseable = [n for n in names if not str(n).startswith(f"{subject}_")]
+    if unparseable:
+        raise ValueError(
+            f"No pair sidecar for {subject}, and {len(unparseable)} channel name(s) are "
+            f"not in <subject>_<shank><n1>-<n2> form (e.g. {unparseable[:3]}), so their "
+            f"endpoints cannot be recovered from the name. Rebuild derivatives/bipolar "
+            f"to generate the sidecar."
+        )
+    logger.warning(
+        f"No pair sidecar for {subject}; falling back to parsing endpoints out of "
+        f"channel names. Rebuild derivatives/bipolar to remove this dependency."
+    )
+    return {str(n): _split_bipolar_name(str(n), subject) for n in names}, 'name_regex'
+
+
 def _assign_center(
     elec_tsv, subject, bids_root, ref, atlas_img, atlas_data, id_to_name, atlas_to_gross
 ):
@@ -296,6 +342,8 @@ def _assign_center(
     :func:`consensus_roi`.
     """
     contact_lookup = None
+    endpoints = {}
+    endpoint_source = ''
     if ref == 'bipolar':
         contacts, _ = _load_electrodes(bids_root, subject, 'clean')
         contact_lookup = {
@@ -304,6 +352,9 @@ def _assign_center(
         }
         logger.info(
             f"Loaded {len(contact_lookup)} monopolar contacts for bipolar endpoints"
+        )
+        endpoints, endpoint_source = _bipolar_endpoints(
+            bids_root, subject, [str(n) for n in elec_tsv['name']]
         )
 
     records = []
@@ -314,7 +365,7 @@ def _assign_center(
         name = str(row['name'])
 
         if ref == 'bipolar':
-            contact_1, contact_2 = _split_bipolar_name(name, subject)
+            contact_1, contact_2 = endpoints[name]
             missing = [c for c in (contact_1, contact_2) if c not in contact_lookup]
             if missing:
                 raise KeyError(
@@ -356,6 +407,9 @@ def _assign_center(
             'contact_1_label': label_1,
             'contact_2': contact_2,
             'contact_2_label': label_2,
+            # Records how the endpoints were resolved, so a group analysis can assert
+            # every subject agreed rather than silently mixing the two paths.
+            'endpoint_source': endpoint_source,
         })
         logger.info(
             f"{name}: ijk_labels={labels}, roi={roi}, mix={mix}, hemi={hemi}"
