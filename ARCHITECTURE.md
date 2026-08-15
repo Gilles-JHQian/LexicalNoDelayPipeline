@@ -41,7 +41,8 @@ src/lexical_pipeline/
     denoise.py                      Raw -> derivatives/clean (drop EEG/Trigger, line-noise, outlier marks)
     apply_eeg.py                    Contract A: drop late-found EEG channels from clean
     apply_muscle.py                 Contract B: mark manually-flagged muscle channels in clean
-    save_bipolar_derivative.py      Build a desc-bipolar derivative (adjacent within-shank pairs)
+    shaft.py                        The kernel's only contact-name parser; 3D shaft segmentation + bipolar pairing
+    save_bipolar_derivative.py      Build a desc-bipolar derivative (shaft-aware pairs + QC + pair sidecar)
     parcellation.py                 Electrode coords -> a2009s atlas ROI labels (tkRAS->voxel; center or sphere vote)
     preproc_utils.py                Shared tsv/outlier/eeg/muscle helpers for the above
     epoching.py                     Generic epoching + high-gamma-power engine (referencing, save epochs+bands)
@@ -157,12 +158,51 @@ exported one CSV per subject. Writes `status=bad, status_description=muscle` int
 each run's clean `channels.tsv`. Idempotent. `--subject all` walks every
 `*_muscle_chans.csv`.
 
+### `shaft.py` — contact-name parsing, shaft geometry, bipolar pairing
+The kernel's **only** contact-name regex (`SHAFT_RE = ^(?P<prefix>.+?)(?P<num>\d+)$`).
+`save_bipolar_derivative` and `epoching.set_laplacian_reference` both call in here.
+- **`parse_contact` / `group_by_prefix`** — name → `(prefix, index)`; grouped and sorted.
+- **`coord_map_from_raw(raw, units='auto')`** — `{channel: xyz_mm}` with **non-finite
+  positions removed**. `mne_bids` leaves NaN in `ch_pos` for unlocalized contacts, and
+  `NaN > threshold` is `False`, so without this strip every geometry gate below is
+  unreachable and uncoordinated contacts get paired. Units are decided once over the
+  whole cloud, never per 3-vector, then sanity-checked against shaft spacing.
+- **`reparse_composite(groups, coord_map)`** — two physical shafts can share a regex
+  prefix (`LTH11..LTH114` + `LTH21..LTH213` are `LTH1` and `LTH2`). The name is genuinely
+  ambiguous, so the split is chosen by coordinates: absorb leading digits into the prefix,
+  keep the split only if every subgroup becomes collinear. Segmentation alone cannot
+  substitute — numeric sort interleaves the two shafts, so the distance gate removes the
+  wrong pairs but cannot restore the correct ones.
+- **`detect_planar(groups, ch_types, coord_map)`** — 2D subdural grids, identified from
+  the `ecog` channel type (not a geometry threshold) plus a contact count, so 4-contact
+  strips are kept. Grids are skipped whole; `planar_allow` reopens named prefixes.
+- **`segment_shafts(...)`** — break a shaft wherever inter-contact distance
+  > `max_dist_mm` (20), turning angle > `max_turn_deg` (60), or a coordinate is missing.
+- **`bipolar_channel_name(...)` → `(label, scheme)`** — `<subject>_<shank><n1>-<n2>`,
+  EDF-16-safe. Defaults to `on_overflow='raise'`: a shortened label cannot be parsed back
+  into its endpoints, and nothing in either dataset overflows today.
+- **`build_bipolar_pairs(...)` → `BipolarBuildResult`** — the whole chain. Labels always
+  use the **naive** parse, so re-parsing only ever *adds* rescued pairs and leaves every
+  other channel name byte-identical.
+- **`write_qc_reports` / `write_pair_sidecar` / `read_pair_sidecar`**.
+
 ### `save_bipolar_derivative.py` — bipolar reference derivative
-- **`preproc(bids_layout, subject)`** groups contacts by shank (name prefix),
-  sorts by contact index, forms **adjacent bipolar pairs** (A−B), builds a new
-  Raw of bipolar channels, derives bipolar coordinates as montage midpoints,
-  preserves annotations and aligns absolute timing via `meas_date`.
-- **`main(bids_root, subject)`** saves as a BIDS derivative with `desc="bipolar"`.
+- **`preproc(bids_layout, subject, source_pipeline, gates, qc_dir, dry_run)`** pairs via
+  `shaft`, forms **A−B**, builds a new Raw of bipolar channels, derives coordinates as
+  montage midpoints **in the montage's native units** (metres — `make_dig_montage` expects
+  metres and the resulting `electrodes.tsv` is what `parcellation` reads), preserves
+  annotations, aligns timing via `meas_date`. **Raises** if no pair was built (it used to
+  save the unmodified monopolar recording as `desc-bipolar`).
+- **`main(subject, bids_root=None, config=None, ...)`** saves with `desc="bipolar"`.
+  Gates come from `dataset.toml` `[preproc.bipolar]`; any CLI flag overrides. `--dry_run`
+  computes the pairing and writes QC + sidecar without touching the derivative, and
+  returns before `load_data()` so a whole cohort can be reviewed on the login node.
+- Writes `sub-<S>[_acq-<A>]_desc-bipolar_pairs.tsv` + `.json` — the authoritative
+  bipolar-name → endpoint-contact mapping — beside `electrodes.tsv`. It is a separate file
+  because `mne_bids` rebuilds `electrodes.tsv` from a fixed column set on every write, so
+  extra columns there are silently wiped.
+- QC: `derivatives/qc/bipolar_pairing/sub-<S>_{segments,pairs,skipped,orphans,
+  skipped_prefixes,reparse}.tsv`.
 
 ### `parcellation.py` — electrodes → atlas ROI
 Assigns each electrode an a2009s (Destrieux) atlas label. Two ROI-assignment
@@ -184,10 +224,19 @@ methods, selected by `roi_method`.
     from the `clean` derivative, labelled alongside the stored midpoint, and
     merged with `consensus_roi` (the stored midpoint is validated against the
     endpoints to 1e-9 mm). Extra columns: `mix`, `contact_1`,
-    `contact_1_label`, `contact_2`, `contact_2_label`.
+    `contact_1_label`, `contact_2`, `contact_2_label`, `endpoint_source`.
+    Which endpoints belong to a bipolar channel comes from the **pair sidecar**
+    written by `save_bipolar_derivative`, falling back to parsing the channel
+    name for derivatives built before it existed. A sidecar that disagrees with
+    `electrodes.tsv` is an error, never a silent fallback; a name that is not
+    `<subject>_<shank><n1>-<n2>` is an error rather than a guess.
   - **`roi_method='sphere'` (legacy)** — majority vote over a `radius_mm`
     neighborhood in voxel space, the original MATLAB-compatible behavior
     (`fraction` / `2nd`–`3rd label` columns, `'Intersection'` marking).
+    **No bipolar branch**: it takes no `ref`/`subject`/`bids_root`, votes around
+    the stored midpoint only, and emits none of the endpoint columns. Under
+    `ref='bipolar'` it runs, but produces a structurally different table from
+    `center` — not the same data at another radius.
 - Both write `center` / `label` / `roi` / `hemi`, so `decoding.parc_utils`
   (which keys off `roi` plus the a2009s sub-label in `label`) is unchanged.
   Outputs are separated on disk by the `processing` entity — `proc-center`
