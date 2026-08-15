@@ -15,6 +15,8 @@ import pandas as pd
 from mne_bids import BIDSPath, get_bids_path_from_fname
 from ieeg.timefreq import gamma
 
+from lexical_pipeline.preprocess import shaft
+
 logger = logging.getLogger(__name__)
 
 
@@ -205,34 +207,30 @@ def set_laplacian_reference(
     Apply a 1D Laplacian/bipolar re-reference along each electrode shaft.
 
     Overview
-    - Channels are grouped by shaft using a name pattern like "LA1, LA2, ..." or
-      "E1, E2, ...". The regex `([a-zA-Z]+)(\\d+)` extracts:
-        - shaft name: alphabetic prefix (e.g., "LA", "E")
-        - contact index: numeric suffix (e.g., 1, 2, ...)
+    - Channels are grouped by shaft with :func:`lexical_pipeline.preprocess.shaft.
+      group_by_prefix`, the kernel's single contact-name parser: the trailing digit run
+      is the contact index and everything before it is the shaft.
     - For each shaft with >= 2 contacts:
         - First contact: V1 - V2
         - Last contact: VN - V(N-1)
         - Middle contacts: Vk - 0.5 * (V(k-1) + V(k+1)) (discrete Laplacian)
+
+    Note this is a name-order operation by construction -- there is no geometry gate here,
+    unlike the bipolar derivative. Bads have already been dropped by the caller, so the
+    "neighbours" of a contact are its surviving neighbours.
     """
     # Make a copy to avoid modifying original data
     raw = raw.copy()
-    # Group channels by shafts
-    shaft_groups = {}
-    pattern = re.compile(r'([a-zA-Z]+)(\d+)')
-    for ch_name in raw.ch_names:
-        match = pattern.match(ch_name)
-        if match:
-            shaft_name = match.group(1) # The letter part is the shaft name
-            contact_num = int(match.group(2))
-            if shaft_name not in shaft_groups:
-                shaft_groups[shaft_name] = []
-            # Collect channel name under its shaft
-            shaft_groups[shaft_name].append((ch_name, contact_num))
+    # Group channels by shafts. This used to use `([a-zA-Z]+)(\d+)`, which is unanchored
+    # and requires an alphabetic prefix: on a subject-prefixed name like `D0024_LTA1` it
+    # matched ("D", "0024") and collapsed every channel in the recording onto one fake
+    # shaft "D". The shared parser is anchored and takes the trailing digit run.
+    shaft_groups = shaft.group_by_prefix(raw.ch_names)
     for shaft_name, shaft_channels in shaft_groups.items():
         if len(shaft_channels) < 2:
             print(f"Skipping shaft '{shaft_name}' because it has fewer than 2 channels.")
             continue
-        shaft_channels.sort(key=lambda x: x[1])
+        # group_by_prefix already returns each shaft sorted by contact number.
         shaft_channel_names = [ch[0] for ch in shaft_channels]
 
         # Store original data for this shaft to avoid in-place modification corruption
