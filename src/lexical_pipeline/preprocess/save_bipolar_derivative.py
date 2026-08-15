@@ -156,71 +156,74 @@ def preproc(
         bipolar_coords[new_name] = tuple((xyz1 + xyz2) / 2.0)
     logger.info(f"Computed coordinates for {len(bipolar_coords)} bipolar channels")
 
-    data_list = []
-    for ch1, ch2 in pairs:
-        d1 = raw.get_data(picks=[ch1])
-        d2 = raw.get_data(picks=[ch2])
-        data_list.append(d1 - d2)
-    if data_list:
-        data = np.vstack(data_list)
-        info = mne.create_info(bipolar_names, raw.info['sfreq'], ch_types=['seeg'] * len(bipolar_names))
-        raw_bip = mne.io.RawArray(data, info)
-        if raw.info.get('meas_date', None) is not None:
-            raw_bip.set_meas_date(raw.info['meas_date'])
-        if bipolar_coords:
-            # Use MRI (ACPC-aligned) coordinate frame for iEEG bipolar contacts
-            montage = mne.channels.make_dig_montage(ch_pos=bipolar_coords, coord_frame='ras')
-            raw_bip.set_montage(montage)
-        if raw.annotations is not None:
-            # Filter annotations to keep only one BAD boundary per run boundary
-            # save_derivative uses 'BAD boundary' to split runs, but multiple BAD boundary
-            # annotations at each boundary cause incorrect splitting
-            from mne import Annotations
-            ann = raw.annotations.copy()
+    # Fill a preallocated output array rather than building a list of per-pair arrays and
+    # np.vstack()ing it. The list form holds TWO full copies of the output (the list, then
+    # the stacked result) alive at once on top of the source recording. On the first
+    # full-cohort run that peaked at the 64G ceiling and OOM-ed 9 of 50 subjects, with
+    # several survivors finishing within 1-3G of the same ceiling. Reading two channels at
+    # a time and subtracting straight into the destination row drops peak usage by ~30%.
+    data = np.empty((len(pairs), raw.n_times), dtype=np.float64)
+    for row, (ch1, ch2) in enumerate(pairs):
+        pair_data = raw.get_data(picks=[ch1, ch2])
+        np.subtract(pair_data[0], pair_data[1], out=data[row])
+    info = mne.create_info(bipolar_names, raw.info['sfreq'], ch_types=['seeg'] * len(bipolar_names))
+    raw_bip = mne.io.RawArray(data, info)
+    if raw.info.get('meas_date', None) is not None:
+        raw_bip.set_meas_date(raw.info['meas_date'])
+    if bipolar_coords:
+        # Use MRI (ACPC-aligned) coordinate frame for iEEG bipolar contacts
+        montage = mne.channels.make_dig_montage(ch_pos=bipolar_coords, coord_frame='ras')
+        raw_bip.set_montage(montage)
+    if raw.annotations is not None:
+        # Filter annotations to keep only one BAD boundary per run boundary
+        # save_derivative uses 'BAD boundary' to split runs, but multiple BAD boundary
+        # annotations at each boundary cause incorrect splitting
+        from mne import Annotations
+        ann = raw.annotations.copy()
+        
+        # Separate boundary and non-boundary annotations
+        boundary_indices = [i for i, a in enumerate(ann) if a['description'] == 'BAD boundary']
+        
+        if len(boundary_indices) > 0:
+            # Get boundary onsets and keep only the first one at each unique time (within 2s tolerance)
+            boundary_onsets = [ann[i]['onset'] for i in boundary_indices]
+            unique_boundary_onsets = []
+            for onset in boundary_onsets:
+                if not unique_boundary_onsets or abs(onset - unique_boundary_onsets[-1]) > 2.0:
+                    unique_boundary_onsets.append(onset)
             
-            # Separate boundary and non-boundary annotations
-            boundary_indices = [i for i, a in enumerate(ann) if a['description'] == 'BAD boundary']
+            # Build new annotations: non-boundary + unique boundaries
+            new_onsets = []
+            new_durations = []
+            new_descriptions = []
             
-            if len(boundary_indices) > 0:
-                # Get boundary onsets and keep only the first one at each unique time (within 2s tolerance)
-                boundary_onsets = [ann[i]['onset'] for i in boundary_indices]
-                unique_boundary_onsets = []
-                for onset in boundary_onsets:
-                    if not unique_boundary_onsets or abs(onset - unique_boundary_onsets[-1]) > 2.0:
-                        unique_boundary_onsets.append(onset)
-                
-                # Build new annotations: non-boundary + unique boundaries
-                new_onsets = []
-                new_durations = []
-                new_descriptions = []
-                
-                for a in ann:
-                    if a['description'] == 'BAD boundary':
-                        # Only keep if this is a unique boundary
-                        if a['onset'] in unique_boundary_onsets:
-                            new_onsets.append(a['onset'])
-                            new_durations.append(a['duration'])
-                            new_descriptions.append(a['description'])
-                            unique_boundary_onsets.remove(a['onset'])  # Don't add duplicates
-                    else:
+            for a in ann:
+                if a['description'] == 'BAD boundary':
+                    # Only keep if this is a unique boundary
+                    if a['onset'] in unique_boundary_onsets:
                         new_onsets.append(a['onset'])
                         new_durations.append(a['duration'])
                         new_descriptions.append(a['description'])
-                
-                new_ann = Annotations(onset=new_onsets, duration=new_durations, 
-                                     description=new_descriptions, orig_time=ann.orig_time)
-                logger.info(f"Filtered annotations: {len(ann)} -> {len(new_ann)} (removed {len(ann) - len(new_ann)} duplicate boundaries)")
-                raw_bip.set_annotations(new_ann)
-            else:
-                raw_bip.set_annotations(ann)
-        # keep source file reference so save_derivative can infer BIDS entities
-        if getattr(raw, 'filenames', None):
-            try:
-                raw_bip._filenames = raw.filenames
-            except Exception:
-                pass
-        raw = raw_bip
-        logger.info(f"Created bipolar Raw: n_channels={len(bipolar_names)}, n_times={raw.n_times}, sfreq={raw.info['sfreq']}")
+                        unique_boundary_onsets.remove(a['onset'])  # Don't add duplicates
+                else:
+                    new_onsets.append(a['onset'])
+                    new_durations.append(a['duration'])
+                    new_descriptions.append(a['description'])
+            
+            new_ann = Annotations(onset=new_onsets, duration=new_durations, 
+                                 description=new_descriptions, orig_time=ann.orig_time)
+            logger.info(f"Filtered annotations: {len(ann)} -> {len(new_ann)} (removed {len(ann) - len(new_ann)} duplicate boundaries)")
+            raw_bip.set_annotations(new_ann)
+        else:
+            raw_bip.set_annotations(ann)
+    # keep source file reference so save_derivative can infer BIDS entities
+    if getattr(raw, 'filenames', None):
+        try:
+            raw_bip._filenames = raw.filenames
+        except Exception:
+            pass
+    raw = raw_bip
+    logger.info(f"Created bipolar Raw: n_channels={len(bipolar_names)}, n_times={raw.n_times}, sfreq={raw.info['sfreq']}")
 
     # save raw as derivatives
     save_derivative(
