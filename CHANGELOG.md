@@ -2,6 +2,36 @@
 
 All notable changes to the `lexical_pipeline` kernel. Newest first.
 
+## 2026-08-18 — name components by which block their energy is in (`feat/block-profile-naming`)
+
+`name_components_by_segment_energy`（现有的 `naming=crossphase`）按单一的
+`Response/Stimulus` 能量比排序后顺序取名。它只读两个块，中间那个名字是**残余定义**的
+——排第二的就叫 `intermediate`，从不要求它真的活在两者之间的那个块里。
+
+新增的规则给每个名字**指定一个块**（`sensory`↔Stimulus、`intermediate`↔Delay、
+`motor`↔Response），在「成分 × 名字」的块能量份额矩阵上用 Hungarian 求双射。每个名字
+都是正面定义的，用满三个块，且**不依赖任何群体 template** —— 后者正是逐被试 refit 需要
+的性质：用汇池 template 匹配出来的成分名，不能再拿去检验那个汇池 template 是否可迁移。
+
+在 UP / NoDelay × car / bipolar **四个群体拟合上逐个复现存盘的 `component_names`**
+（指派边距 1.63–1.85，满分 3；每个成分 84–99% 的能量落在单一块里），所以它对现有产物
+是 no-op。
+
+### Added
+
+- `decomposition/nmf.py`
+  - `BLOCK_OWNER` —— 名字与块的对应，一处定义。
+  - `block_energy_shares()` —— 逐成分的块能量份额（块内 mean-square，行内归一化）。
+    归一化是必须的：NMF 只定死 `W @ H`，不归一化就是在读尺度拆分而不是时间轮廓。
+  - `name_components_by_block_profile()` —— 返回 `(names, margin, shares, blocks)`。
+    `margin` 是最优指派与次优排列的总分差，即命名的置信度：接近 0 说明轮廓根本没定死
+    名字，调用方应当如实报告而不是引用一个标签。缺块 raise，不做静默回退。
+
+### Unchanged
+
+`name_components_by_segment_energy` 一字未动，两个 driver 当前的 `naming=crossphase`
+行为不变。让 driver 在写盘时改用新规则是单独一步。
+
 ## 2026-08-15 — halve peak memory when building the bipolar Raw (`fix/bipolar-memory`)
 
 全量重建时暴露的问题，不是新引入的。50 个被试里 9 个在 64G 上 OOM

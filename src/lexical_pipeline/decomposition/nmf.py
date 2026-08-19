@@ -18,6 +18,7 @@ import logging
 import warnings
 
 import numpy as np
+from scipy.optimize import linear_sum_assignment
 from sklearn.decomposition import NMF
 from sklearn.exceptions import ConvergenceWarning
 from sklearn.metrics import adjusted_rand_score, silhouette_score
@@ -463,6 +464,114 @@ def name_components_by_segment_energy(H, block_slices, *,
     late = np.square(H[:, block_slices[late_block]]).mean(axis=1)
     ratio = late / np.maximum(early, np.finfo(float).tiny)
     return {int(idx): order[rank] for rank, idx in enumerate(np.argsort(ratio))}
+
+
+#: Which concatenated block each component name is defined by. One name owns one
+#: block, so naming is a bijection between names and components rather than a
+#: ranking.
+BLOCK_OWNER = {'sensory': 'Stimulus',
+               'intermediate': 'Delay',
+               'motor': 'Response'}
+
+
+def block_energy_shares(H, block_slices, *, blocks=None):
+    """Per-component energy share across the concatenated blocks.
+
+    Mean square within each block, then normalised so each component's shares sum
+    to 1. The normalisation is what makes this usable as a *naming* statistic:
+    NMF fixes only the product ``W @ H``, so a component's absolute H scale is
+    arbitrary and any rule reading un-normalised energy would be reading the
+    scale split, not the temporal profile.
+
+    Returns
+    -------
+    shares : (k, n_blocks) float
+    blocks : list of str -- the column order of ``shares``
+    """
+    blocks = list(blocks if blocks is not None else block_slices)
+    missing = [b for b in blocks if b not in block_slices]
+    if missing:
+        raise KeyError(f"blocks {missing} not in block_slices "
+                       f"{sorted(block_slices)}")
+    H = np.asarray(H, dtype=float)
+    energy = np.array([[np.square(H[c, block_slices[b]]).mean() for b in blocks]
+                       for c in range(H.shape[0])])
+    total = energy.sum(axis=1, keepdims=True)
+    return energy / np.maximum(total, np.finfo(float).tiny), blocks
+
+
+def name_components_by_block_profile(H, block_slices, *, owns=None):
+    """Name components by which block each one's energy actually lives in.
+
+    Every name owns one block -- ``sensory`` the stimulus-aligned block,
+    ``intermediate`` the offset-aligned one, ``motor`` the response-aligned one
+    -- and the names are assigned to components by the Hungarian algorithm on the
+    (component x name) matrix of block energy shares, i.e. as the **bijection**
+    that maximises total ownership. Same solver as
+    :func:`..matching.match_components`, applied to a component's own temporal
+    profile instead of to its similarity with a template.
+
+    Why this and not :func:`name_components_by_segment_energy`
+    ---------------------------------------------------------
+    That rule ranks components by a single late/early energy ratio and hands out
+    names in order. It therefore reads only two blocks, and the middle name is
+    defined *residually* -- whatever ranks second gets called ``intermediate``,
+    with nothing requiring it to be active in the block between the two. This one
+    uses every block and defines each name positively, so ``intermediate`` means
+    "its energy is in the delay block", not "it came second".
+
+    It is also **independent of any group template**, which is the property that
+    matters for per-subject refits: a per-subject component named by matching to a
+    pooled template cannot then be used to test whether that pooled template
+    transfers.
+
+    Notes
+    -----
+    A component name here describes *where the energy is*, not everything the
+    component does. On this cohort the ``sensory`` component carries only
+    0.6-2.1 % of its energy in the response block across four independent group
+    fits (two tasks x two re-referencing schemes), so a rule that *required*
+    sensory to also be active during the subject's own speech -- the auditory
+    feedback it presumably receives -- would reject the very components every
+    published label calls sensory. The feedback expectation is descriptive; the
+    stimulus block is what identifies the component.
+
+    ``margin`` is the total-score gap to the runner-up permutation. It is the
+    honest confidence: near zero means the profile does not determine the names
+    and the caller should say so rather than quoting a label.
+
+    Returns
+    -------
+    names : dict[int, str] -- component index -> name
+    margin : float -- best assignment's total share minus the runner-up's
+    shares : (k, n_blocks) float
+    blocks : list of str
+    """
+    owns = dict(owns if owns is not None else BLOCK_OWNER)
+    names = list(owns)
+    k = np.asarray(H).shape[0]
+    if len(names) != k:
+        raise ValueError(f"owns has {len(names)} names but H has {k} components")
+    for name, block in owns.items():
+        if block not in block_slices:
+            raise KeyError(
+                f"block {block!r} (owned by {name!r}) not in block_slices "
+                f"{sorted(block_slices)}; block-profile naming is undefined "
+                f"without it")
+
+    shares, blocks = block_energy_shares(H, block_slices)
+    col = {b: i for i, b in enumerate(blocks)}
+    score = np.array([[shares[c, col[owns[n]]] for n in names]
+                      for c in range(k)])
+    rows, cols = linear_sum_assignment(-score)
+    best = score[rows, cols].sum()
+    runner_up = max(
+        (sum(score[i, perm[i]] for i in range(k))
+         for perm in itertools.permutations(range(k))
+         if list(perm) != list(cols)),
+        default=float('nan'))
+    return ({int(rows[i]): names[cols[i]] for i in range(k)},
+            float(best - runner_up), shares, blocks)
 
 
 def name_components_by_early_late(H, times, *,
