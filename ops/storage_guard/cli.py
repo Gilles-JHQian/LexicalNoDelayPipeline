@@ -364,7 +364,7 @@ def command_recover_missing(args: argparse.Namespace) -> int:
         verify_hashes=True,
     )
     if not audit.ok:
-        raise core.GuardError("post-recovery presence/size audit failed")
+        raise core.GuardError("post-recovery copied-file SHA-256 audit failed")
     _print_json(
         {
             "event": "recovery-complete",
@@ -373,7 +373,7 @@ def command_recover_missing(args: argparse.Namespace) -> int:
             "copied_bytes": result.copied_bytes,
             "manifest": str(result.manifest_path),
             "manifest_sha256": result.manifest_sha256,
-            "quick_audit_checked": audit.checked,
+            "full_hash_audit_checked": audit.checked,
         }
     )
     return 0
