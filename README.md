@@ -27,7 +27,14 @@ src/lexical_pipeline/
   decoding/      decoder / cross_decoder / parc_utils + decoding engines
   decomposition/ NMF / Semi-NMF / TCA / dPCA math
   data/          packaged atlas resources (FreeSurferColorLUT.txt, a2009s.csv)
+ops/storage_guard/ stdlib-only JIA-84 inventory / missing-only backup / audit / restore
 ```
+
+The operational storage guard is intentionally outside the scientific package.
+See [`ops/storage_guard/README.md`](ops/storage_guard/README.md) for its safety
+contract, configured `/cwork` → `/work` roots, manifests, and dry-run-first Slurm
+workflow. It never deletes or overwrites data, and metadata refresh is not
+implemented or scheduled.
 
 ## Status
 
