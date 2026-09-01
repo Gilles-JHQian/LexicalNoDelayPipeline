@@ -89,6 +89,12 @@ src/lexical_pipeline/
 
   data/                             Packaged atlas resources
     FreeSurferColorLUT.txt, a2009s.csv
+
+ops/storage_guard/                  JIA-84 operational storage guard (stdlib only; outside kernel)
+  __main__.py                       argparse CLI: backup / audit / restore
+  core.py                           manifest, missing-only copy, verification, recovery primitives
+  storage_guard.toml                three explicit /cwork -> /work root mappings
+  run_storage_guard.sbatch          dry-run-first one-shot Slurm wrapper; no schedule installation
 ```
 
 ---
@@ -839,6 +845,24 @@ deps are imported lazily.
 `FreeSurferColorLUT.txt` and `a2009s.csv` (Destrieux label ↔ gross-label table),
 declared as package data in `pyproject.toml` and read via `importlib.resources`
 by `parcellation.py` / `decoding.parc_utils`.
+
+---
+
+## `ops/storage_guard` — JIA-84 storage incident tooling
+
+This top-level package is operational tooling, not part of the scientific
+`lexical_pipeline` import surface.  It uses only the Python standard library so
+inventory and recovery remain available when dataset conda environments are
+unavailable.  Its safety boundary is missing-only and never-delete: existing
+destination paths are not rewritten, mismatches fail closed, and new files are
+checksummed in staging before atomic publication.
+
+Each completed run writes an immutable JSONL source-truth manifest under the
+configured `/work` catalog.  Original mode and nanosecond timestamps live in
+that manifest independently of the backup copy and drive later metadata
+restoration.  The Slurm wrapper is dry-run-first and one-shot; it does not install
+a schedule or invoke a metadata-refresh/touch operation.  See
+`ops/storage_guard/README.md` for the complete contract and configuration schema.
 
 ---
 

@@ -78,6 +78,28 @@ vs 噪声 0.137 / 0.758）。所以 Semi-NMF 这条线上**两个稳定性指标
 
 `explained_energy` 仍然单调爬升、**不能**用来选 k；`silhouette_cosine` 在原始
 mixed-sign `V` 上算，描述的是 `argmax(W)` 分区而非分解本身。
+## 2026-09-01 — JIA-84 purge inventory and missing-only storage guard (`fix/jia-84-storage-guard`)
+
+`/cwork` purge 已造成 recon 与 NoDelay clean 数据缺失。本次新增一个与科学 kernel 隔离、
+只依赖 Python stdlib 的 operational storage guard，负责三套 Lexical 数据树的完整清单、
+`/work` secondary copy、审计与 missing-only 恢复。
+
+### Added
+
+- `ops/storage_guard`：原子 JSONL source-truth manifest、SHA-256 sidecar、staging 后发布、
+  audit 与 restore primitives。原始 mode/uid/gid/atime/mtime/ctime 等 metadata 存在
+  immutable manifest，不依赖 `/work` 副本的当前时间戳。
+- `storage_guard.toml`：显式列出 ECoG_Recon、NoDelay BIDS 与 Uniqueness Point BIDS 的
+  `/cwork` source 和 `/work/.../JIA-84-backup/data` target。
+- `run_storage_guard.sbatch`：默认 dry-run；只有显式 `EXECUTE=1` 才复制 missing paths，
+  随后 audit。wrapper 不安装 recurring schedule。
+
+### Safety boundary
+
+- 没有 delete、mirror 或 overwrite 路径；existing mismatch 只报 conflict。
+- 没有实现或启用 metadata refresh/touch。新复制文件使用 copy-time metadata，原 metadata
+  由 manifest 保存；任何后续 refresh 需要单独确认 DCC policy 并另行实现、review。
+- `/work` 仍是 purgeable scratch，因此这里只称 secondary copy，不声明为 archival backup。
 
 ## 2026-08-18 — name components by which block their energy is in (`feat/block-profile-naming`)
 
