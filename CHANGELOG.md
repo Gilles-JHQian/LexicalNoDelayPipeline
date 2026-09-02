@@ -2,6 +2,32 @@
 
 All notable changes to the `lexical_pipeline` kernel. Newest first.
 
+## 2026-09-02 — split-sign NMF：把负半边留下来 (`feat/split-sign-nmf`)
+
+`nmf.py` 原本只有两种负值处理，两种都是有损或有偏的：`truncate_negatives`
+把负半边整个丢掉；`shift_to_nonneg` 加一个**全矩阵常数**，等于不管每一行自己的基线
+就把所有行同量平移，还把「处在基线」变成一个成分必须去解释的正量
+（JIA-86 明令禁止这种做法）。
+
+新增 `split_sign_expand(V, block_slices=None) -> (V_split, split_slices, info)`：
+把每个 block 拆成 `[clip(b,0), clip(-b,0)]` 两组非负特征，标准 NMF 照跑，
+成分可以通过 `<block>_neg` 那组列描述低于基线的偏转。
+
+* 两个半边**相邻**（`b1_pos, b1_neg, b2_pos, b2_neg, …`），不是「全部正」再「全部负」
+  两个超级块 —— 这样逐 block 的 `H` 切片与 block 能量记账都不用改。
+* 正负两部分是 `V` 元素的一个划分，所以 `‖split(V)‖_F == ‖V‖_F` **逐行精确成立**。
+  这正是它作为 benchmark 的意义：**接在后面的 row-L2 看到的是该行完整的有符号能量**，
+  而 `truncate_negatives` 之后的同一步归一化，归的是整流后残存的部分 ——
+  这就是抑制主导行的残渣被放大到单位长度的机制。
+  合成数据上：truncate 后行能量中位只剩 0.689，split-sign 是 1.000。
+* `info` 逐 block 给 `positive_energy_share` / `negative_energy_share`。
+* NaN **原样传给两个半边**，和 `truncate_negatives` 把 NaN 留在原地一样 ——
+  两者都不是缺失值策略。带 NaN 的调用方必须先自己解决，否则同一个缺失格会被数两次。
+  docstring 里点名了这一条。
+
+代价：特征轴翻倍，一个成分要跨每个 block 的两组列去读。所以它是 benchmark，
+不是默认主模型。
+
 ## 2026-09-02 — Semi-NMF 的 multi-start / model selection / bootstrap (`feat/semi-nmf-model-selection`)
 
 `semi_nmf.py` 一直只有 `run_semi_nmf` 一个单次拟合。NMF 那边有整套

@@ -64,6 +64,106 @@ def shift_to_nonneg(V, percentile=5, report=True):
     return V_shifted, pct_val
 
 
+def split_sign_expand(V, block_slices=None):
+    """Split each block into non-negative positive and negative halves.
+
+    ``[..., b, ...] -> [..., clip(b, 0), clip(-b, 0), ...]``, so a mixed-sign
+    matrix becomes non-negative WITHOUT discarding anything. Standard NMF then
+    runs on the result and a component can describe a below-baseline deflection
+    through its ``<block>_neg`` columns.
+
+    The third option beside the other two negative-handling helpers here, and
+    the only one that is information-preserving:
+
+    * :func:`truncate_negatives` throws the negative half away.
+    * :func:`shift_to_nonneg` adds a matrix-wide constant, which moves every
+      row by the same amount regardless of its own baseline and turns "at
+      baseline" into a positive quantity components must then explain.
+    * this one keeps both halves; the cost is that the feature axis doubles and
+      a component has to be read across two column groups per block.
+
+    Because the positive and negative parts partition the entries of ``V``,
+    ``||split(V)||_F == ||V||_F`` exactly (row-wise too). So a row-L2
+    normalization applied AFTER this sees the row's full signed energy, whereas
+    the same normalization after :func:`truncate_negatives` renormalizes
+    whatever survived rectification -- which is what inflates a
+    suppression-dominant row's residual noise to unit length. Run
+    :func:`positive_energy_fraction` on the input to see how many rows that
+    distinction matters for.
+
+    Parameters
+    ----------
+    V : np.ndarray, shape (n_samples, n_features)
+        Mixed-sign matrix.
+    block_slices : dict[str, slice] | None
+        Column blocks of a concatenated design. ``None`` treats the whole matrix
+        as one block named ``"all"``.
+
+    Returns
+    -------
+    V_split : np.ndarray, shape (n_samples, 2 * n_features)
+        Non-negative. Each block's two halves stay ADJACENT (``b1_pos, b1_neg,
+        b2_pos, b2_neg, ...``) rather than being grouped into one positive and
+        one negative super-block, so per-block ``H`` slicing and block-energy
+        accounting keep working unchanged.
+    split_slices : dict[str, slice]
+        ``<name>_pos`` / ``<name>_neg`` per input block, in input block order.
+    info : dict
+        ``positive_energy_share`` / ``negative_energy_share`` per input block
+        (fractions of that block's squared Frobenius norm), plus
+        ``n_features_in``, ``n_features_out``, and ``block_order``.
+
+    Notes
+    -----
+    NaN is passed through to BOTH halves, exactly as :func:`truncate_negatives`
+    leaves it in place -- neither helper is a missing-data strategy. A caller
+    with NaNs must resolve them first (the drivers ``np.nan_to_num`` before any
+    of this), or the same missing cell will be counted twice.
+    """
+    arr = np.asarray(V, dtype=float)
+    n_features = arr.shape[1]
+    if block_slices is None:
+        block_slices = {"all": slice(0, n_features)}
+
+    order = list(block_slices)
+    split_slices = {}
+    chunks = []
+    shares = {}
+    cursor = 0
+    for name in order:
+        block = arr[:, block_slices[name]]
+        width = block.shape[1]
+        chunks.append(np.clip(block, 0.0, None))
+        split_slices[f"{name}_pos"] = slice(cursor, cursor + width)
+        cursor += width
+        chunks.append(np.clip(-block, 0.0, None))
+        split_slices[f"{name}_neg"] = slice(cursor, cursor + width)
+        cursor += width
+
+        total = float(np.nansum(np.square(block)))
+        pos = float(np.nansum(np.square(np.clip(block, 0.0, None))))
+        share = pos / total if total > np.finfo(float).tiny else np.nan
+        shares[name] = share
+
+    V_split = np.concatenate(chunks, axis=1)
+    info = {
+        "positive_energy_share": shares,
+        "negative_energy_share": {k: (1.0 - v if np.isfinite(v) else np.nan)
+                                  for k, v in shares.items()},
+        "n_features_in": n_features,
+        "n_features_out": V_split.shape[1],
+        "block_order": order,
+    }
+    logger.info(
+        "split_sign_expand: %d -> %d features over %d block(s); "
+        "negative energy share %s",
+        n_features, V_split.shape[1], len(order),
+        {k: round(1.0 - v, 4) if np.isfinite(v) else None
+         for k, v in shares.items()},
+    )
+    return V_split, split_slices, info
+
+
 def l2_normalize_rows(V, drop_zero=True):
     """L2-normalize each row so clustering keys on temporal shape, not amplitude.
 
