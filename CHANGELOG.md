@@ -2,6 +2,57 @@
 
 All notable changes to the `lexical_pipeline` kernel. Newest first.
 
+## 2026-09-02 — Semi-NMF 的 multi-start / model selection / bootstrap (`feat/semi-nmf-model-selection`)
+
+`semi_nmf.py` 一直只有 `run_semi_nmf` 一个单次拟合。NMF 那边有整套
+multistart + 选 k + bootstrap，Semi-NMF 没有，所以任何要在 signed 数据上扫 k 的分析
+（JIA-86 的 lexical arm）都无从下手。
+
+补三个函数，**逐字镜像 `nmf.py` 里对应的三个**（同样的参数、同样的返回结构、
+同样的 metrics 键名），好让 driver 的 k sweep 与 `/model_selection` 写盘代码
+在两种分解之间不用分支：
+
+* `run_semi_nmf_multistart(V, k, *, n_init=20, random_state=42, **semi_kwargs)`
+* `semi_nmf_bootstrap_stability(...)`
+* `semi_nmf_model_selection(V, k_values, *, n_boot=0, subsample=0.8, **kw)`
+
+因子归一化**复用** `nmf.normalize_nmf_factors`（按 `‖H_r‖` 除，除数恒正，
+所以 `W ≥ 0` 与 `H` 的符号都保住），re-export 而不是复制，免得两边漂移。
+
+### 和 NMF 相反：这里的 seed 稳定性是有信息量的
+
+`nmf.py` 明确警告不要用 `stability_ari` 选 k —— `init='nndsvdar'` 是确定性 SVD 初始化，
+换 seed 只在量优化器噪声，实测 `error_spread` 1e-16…1e-11、`stability_ari` 在
+planted 与纯噪声上都读 1.000。Semi-NMF 用 k-means 初始化 W，换 seed 是真的换起点。
+
+合成数据实测（planted 3 个 signed motif / N=300 / T=60，对照同尺寸纯高斯噪声，
+`n_init=8`）：
+
+```
+k                 2      3      4      5
+planted ARI    1.000  1.000  0.994  0.801
+noise   ARI    0.891  0.397  0.313  0.242
+planted spread  0.0   1.2e-14 2.1e-4 2.6e-3
+```
+
+`nmf_bootstrap_stability` 的同类指标也照样区分（planted ARI 0.692 / PAC 0.350
+vs 噪声 0.137 / 0.758）。所以 Semi-NMF 这条线上**两个稳定性指标都能用**。
+这个反转写进了模块 docstring，免得以后被当成疏漏「修正」成和 NMF 一致。
+
+### 两处与 NMF 不同的记账
+
+* **`error` 是绝对 Frobenius 残差** `‖V − WH‖_F`，和 `nmf.run_nmf_multistart`
+  从 sklearn `reconstruction_err_` 读到的量同义 —— 这是对 `run_semi_nmf` 原生返回
+  （相对残差）的刻意换算，原生量保留为 `error_relative`。不这样两条 arm 的
+  `reconstruction_error` attr 会是两个不同的东西。
+* **degenerate seed 不静默修复**：某个 seed 拟合出全零 H 行时，
+  `normalize_nmf_factors` 无法缩放、它的 `argmax(W)` 分区也不可比。这类 seed 计入
+  `degenerate_runs` 并排除出最优选择与 `labels_per_seed`；全部 seed 都 degenerate 才
+  raise。会产生 degenerate 成分的 k 本身就是一个结论。
+
+`explained_energy` 仍然单调爬升、**不能**用来选 k；`silhouette_cosine` 在原始
+mixed-sign `V` 上算，描述的是 `argmax(W)` 分区而非分解本身。
+
 ## 2026-08-18 — name components by which block their energy is in (`feat/block-profile-naming`)
 
 `name_components_by_segment_energy`（现有的 `naming=crossphase`）按单一的
