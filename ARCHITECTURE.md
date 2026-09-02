@@ -78,10 +78,10 @@ src/lexical_pipeline/
     parc_utils.py                   Collapse a2009s labels into decoding ROIs; hemisphere grouping
 
   decomposition/                    Latent-factor math (dataset-agnostic, raw-numpy-in/out)
-    nmf.py                          Classical NMF + non-negativity handling
+    nmf.py                          Classical NMF + non-negativity handling (incl. split-sign)
     projection.py                   Project single trials onto a FIXED basis (soft / hard / NNLS)
     matching.py                     Hungarian component correspondence between two decompositions
-    semi_nmf.py                     Semi-NMF (W>=0, H real) via k-means init + closed-form H
+    semi_nmf.py                     Semi-NMF (W>=0, H real) + its own multi-start / model-selection layer
     sca.py                          Sparse Component Analysis (glaserlab/sca; torch, lazy)
     slice_tca.py                    sliceTCA on (trial,elec,time) tensors (Richardson fork; torch+lightning, lazy)
     tca.py                          Tensor CP/PARAFAC (tensorly)
@@ -663,6 +663,19 @@ deps are imported lazily.
   keyword-only so no existing positional call can bind to them; the defaults
   reproduce the previously hardcoded `'mu'` bit-for-bit.
 
+  `split_sign_expand(V, block_slices)` is the third negative-handling option
+  and the only information-preserving one: each block becomes
+  `[clip(b, 0) | clip(-b, 0)]`, halves kept ADJACENT per block so per-block `H`
+  slicing still works, and the feature axis doubles. Because the halves
+  partition the entries, `||split(V)||_F == ||V||_F` holds **row-wise
+  exactly** — so a row-L2 applied after it sees the row's full signed energy,
+  where the same step after `truncate_negatives` renormalizes only what survived
+  rectification. That is the mechanism by which a suppression-dominant row's
+  residue reaches unit length; measured on gaussian input, truncate leaves a
+  median 0.689 of row energy and split-sign 1.000. NaN passes to both halves
+  (as `truncate_negatives` leaves it in place) — neither is a missing-data
+  strategy.
+
   A second layer serves the concat-phase pipeline, same raw-numpy-in/out shape:
   `l2_normalize_rows` (+ `positive_energy_fraction`, a rectification
   diagnostic), `normalize_nmf_factors` (unit-norm H rows, scale into W — this is
@@ -757,6 +770,29 @@ deps are imported lazily.
   negative-handling). `run_semi_nmf(V, k, max_iter, tol, random_state, eps,
   verbose)` via k-means init of W (`_init_W_kmeans`) + closed-form ridge H-solve
   (`_solve_H`, `_split_pos_neg`).
+
+  `run_semi_nmf_multistart`, `semi_nmf_bootstrap_stability` and
+  `semi_nmf_model_selection` mirror the `nmf.py` layer **one-for-one** — same
+  arguments, same return shape, same metrics key names — so a driver's k sweep
+  and its `/model_selection` writer need no branch on which factorization is
+  running. Factor normalization re-exports `nmf.normalize_nmf_factors` (it
+  divides by the strictly positive `‖H_r‖`, so `W ≥ 0` and every sign in `H`
+  survive), rather than being reimplemented.
+
+  > **Seed stability means something here — the opposite of the NMF warning
+  > above.** `init='nndsvdar'` makes the NMF fit deterministic given the data,
+  > so its `stability_ari` is uninformative; Semi-NMF seeds k-means, so a
+  > different seed is a genuinely different starting point. Measured on planted
+  > signed motifs vs matched gaussian noise (N=300, T=60, n_init=8):
+  > `stability_ari` 1.000/1.000/0.994/0.801 at k=2..5 on planted vs
+  > 0.891/0.397/0.313/0.242 on noise. Do not "fix" this to match `nmf.py`.
+
+  Two divergences from the NMF layer, both deliberate: `info["error"]` is the
+  **absolute** Frobenius residual (matching sklearn's `reconstruction_err_`, so
+  the two arms' `reconstruction_error` mean the same thing), with
+  `run_semi_nmf`'s native relative residual kept as `error_relative`; and a seed
+  that leaves an all-zero `H` row is counted in `degenerate_runs` and excluded
+  rather than repaired (all-degenerate raises).
 - **`sca.py`** — Sparse Component Analysis, thin wrapper over glaserlab/sca (Zimnik
   et al., *Neuron* 2026). Factorizes time-major `X (n_time,n_neurons)` as
   `X ≈ (XU+b_u)V + b_v` with an L1 penalty on the latent `Z=XU+b_u` (temporal
