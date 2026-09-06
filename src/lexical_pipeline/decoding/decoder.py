@@ -872,7 +872,7 @@ def pattern_ct_cluster_correction(pattern, perm_pattern, cluster_forming_p=0.10,
 #   - "signflip": the permutation batch computes accuracy only; the pattern is
 #     tested with the cross-fold sign-flip test on the observed per-fold patterns.
 
-def _cv_one_window(Xw, y, cv, decoder, scorer, want_pattern):
+def _cv_one_window(Xw, y, cv, decoder, scorer, want_pattern, diagnostics=False):
     """Per-fold accuracy (and optionally pattern) for a single window.
 
     Mirrors ``decode_cv``'s observed pass (same ``sample_fold`` imputation and
@@ -887,15 +887,21 @@ def _cv_one_window(Xw, y, cv, decoder, scorer, want_pattern):
     if not splits:
         raise ValueError("CV splitter produced no splits")
     accs, pats = [], ([] if want_pattern else None)
+    iteration_limits = []
     for tr, te in splits:
         dec = clone(decoder)
         X_train, X_test, y_train, y_test = sample_fold(Xw, y, tr, te)
         dec.fit(X_train, y_train)
+        if diagnostics:
+            estimator = dec.steps[-1][1] if hasattr(dec, 'steps') else dec
+            estimator = getattr(estimator, 'model', estimator)
+            iteration_limits.append(int(np.max(getattr(estimator, 'n_iter_', 0))) >= getattr(estimator, 'max_iter', np.inf))
         accs.append(scorer(dec, X_test, y_test))
         if want_pattern:
             pats.append(get_coef(dec, "patterns_", inverse_transform=True))
         del dec, X_train, X_test, y_train, y_test
-    return np.asarray(accs), (np.stack(pats) if want_pattern else None)
+    result = (np.asarray(accs), np.stack(pats) if want_pattern else None)
+    return result + (np.asarray(iteration_limits, dtype=bool),) if diagnostics else result
 
 
 def decode_windowed_permutation(
@@ -905,6 +911,7 @@ def decode_windowed_permutation(
     cluster_forming_p=0.10, cluster_alpha=0.05,
     acc_cluster_forming_p=0.05, acc_cluster_alpha=0.05, acc_tails=1,
     random_state=42,
+    return_diagnostics=False,
 ):
     """Unified permutation decoding over one or more sliding windows.
 
@@ -941,10 +948,15 @@ def decode_windowed_permutation(
         1-D (time) cluster thresholds for accuracy (only when > 1 window).
     random_state : int
         Seed for the shuffled labels.
+    return_diagnostics : bool
+        Also return observed iteration-limit masks and per-permutation counts.
+        False preserves the existing model-fitting behavior and return keys;
+        ``null_accuracy`` is always added without changing the calculation.
 
     Returns
     -------
     dict with keys:
+        null_accuracy : (n_permutations, n_windows) full empirical accuracy null
         accuracies    : (n_folds, n_windows) observed per-fold accuracy
         acc_p_value   : float, global permutation p-value on the mean accuracy
                         (the natural whole-window statistic; well-defined for any
@@ -969,12 +981,13 @@ def decode_windowed_permutation(
     # ---- observed pass (per-fold accuracy + pattern), parallel over windows ----
     obs = Parallel(n_jobs=n_jobs)(
         delayed(_cv_one_window)(
-            X[..., s:s + window_samples], y, cv, decoder, scorer, use_pattern
+            X[..., s:s + window_samples], y, cv, decoder, scorer, use_pattern,
+            return_diagnostics,
         )
         for s in win_starts
     )
-    acc_folds = np.stack([a for a, _ in obs], axis=1)          # (F, W)
-    pat_folds = (np.stack([p for _, p in obs], axis=1)          # (F, W, C, win)
+    acc_folds = np.stack([item[0] for item in obs], axis=1)    # (F, W)
+    pat_folds = (np.stack([item[1] for item in obs], axis=1)    # (F, W, C, win)
                  if use_pattern else None)
 
     # ---- one permutation batch (shared shuffles for accuracy + pattern) ----
@@ -983,24 +996,31 @@ def decode_windowed_permutation(
 
     def _one_perm(y_perm):
         accs = np.empty(n_windows)
+        limits = 0
         pats = np.empty((n_windows, n_channels, window_samples)) \
             if want_perm_pattern else None
         for t_idx, s in enumerate(win_starts):
-            a, p = _cv_one_window(
+            item = _cv_one_window(
                 X[..., s:s + window_samples], y_perm, cv, decoder, scorer,
-                want_perm_pattern,
+                want_perm_pattern, return_diagnostics,
             )
+            a, p = item[:2]
+            if return_diagnostics:
+                limits += int(item[2].sum())
             accs[t_idx] = a.mean()
             if want_perm_pattern:
                 pats[t_idx] = p.mean(axis=0)
-        return accs, pats
+        return accs, pats, limits
 
     perm = Parallel(n_jobs=n_jobs)(delayed(_one_perm)(yp) for yp in perm_labels)
-    perm_acc = np.stack([a for a, _ in perm])                  # (P, W)
-    perm_pattern = (np.stack([p for _, p in perm])             # (P, W, C, win)
+    perm_acc = np.stack([item[0] for item in perm])            # (P, W)
+    perm_pattern = (np.stack([item[1] for item in perm])        # (P, W, C, win)
                     if want_perm_pattern else None)
 
-    out = {"accuracies": acc_folds}
+    out = {"accuracies": acc_folds, "null_accuracy": perm_acc}
+    if return_diagnostics:
+        out['observed_iteration_limit'] = np.stack([item[2] for item in obs], axis=1)
+        out['permutation_iteration_limit_counts'] = np.asarray([item[2] for item in perm])
 
     # ---- accuracy significance (always permutation) ----
     obs_acc = acc_folds.mean(axis=0)                           # (W,)

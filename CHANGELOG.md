@@ -2,6 +2,14 @@
 
 All notable changes to the `lexical_pipeline` kernel. Newest first.
 
+## 2026-09-05 — fixed-network P1 preparation (`feat/nmf-component-decoding`, JIA-80)
+
+Add name-validated NMF argmax groups, identity-aligned pseudo-population assembly,
+joint phase/network QC, and exclusive atomic H5 publication. Windowed decoding
+adds the empirical null and opt-in iteration-limit diagnostics, with exact
+pre-feature numerical regression tests. No existing algorithm/default changed.
+ND driver depends on this feature; UP production inputs and jobs are untouched.
+
 ## 2026-09-02 — split-sign NMF：把负半边留下来 (`feat/split-sign-nmf`)
 
 `nmf.py` 原本只有两种负值处理，两种都是有损或有偏的：`truncate_negatives`
