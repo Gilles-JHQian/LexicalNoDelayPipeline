@@ -6,6 +6,7 @@ All notable changes to the `lexical_pipeline` kernel. Newest first.
 
 - Slurm `/work` smoke 首次仅在测试目录清理时遇到 NFS `ENOTEMPTY`。测试清理加入
   有限重试；生产 staging 只删除空目录并对同类可见性延迟有限重试，不递归删除文件。
+  旧 deterministic-scan 测试排除 mount-dependent atime，仍比较其余 metadata 与路径顺序。
 - 接入原 storage-guard 的三个独立提交，保留已有 incident recovery CLI。
 - 新增 `monthly.py` / `monthly.json`：三棵完整数据树按运行生成快照；新文件 staging +
   SHA-256 校验，未变文件重新校验后 hardlink 复用，更新保留旧版本，删除保留旧快照并报警。

@@ -45,7 +45,11 @@ class ScanTests(StorageGuardTestCase):
         first = core.scan_tree(source)
         second = core.scan_tree(source)
 
-        self.assertEqual(first, second)
+        # atime can change during directory traversal, depending on mount policy.
+        self.assertEqual(
+            [dataclasses.replace(e, atime_ns=0) for e in first],
+            [dataclasses.replace(e, atime_ns=0) for e in second],
+        )
         relative_paths = [entry.relative_path for entry in first]
         self.assertEqual(relative_paths, sorted(relative_paths))
         self.assertEqual(
