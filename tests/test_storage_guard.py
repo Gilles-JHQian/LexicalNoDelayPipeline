@@ -10,12 +10,13 @@ from pathlib import Path
 from unittest import mock
 
 from ops.storage_guard import core
+from tests import cleanup_temporary
 
 
 class StorageGuardTestCase(unittest.TestCase):
     def setUp(self) -> None:
         self._temporary_directory = tempfile.TemporaryDirectory()
-        self.addCleanup(self._temporary_directory.cleanup)
+        self.addCleanup(cleanup_temporary, self._temporary_directory)
         self.base = Path(self._temporary_directory.name)
 
     def make_directory(self, name: str) -> Path:

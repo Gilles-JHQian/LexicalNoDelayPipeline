@@ -6,6 +6,7 @@ are never rewritten or pruned. Only unchanged, reverified files are hardlinked.
 from __future__ import annotations
 
 import argparse
+import errno
 import fcntl
 import json
 import os
@@ -42,6 +43,21 @@ def check_source(source, entries):
         not stable(a, b) for a, b in zip(entries, observed)
     ):
         raise core.GuardError(f"source changed during backup: {source}; retry when writers are idle")
+
+
+def remove_empty_staging(path):
+    """Remove only empty directories; tolerate bounded NFS unlink visibility lag."""
+    for current, _, files in os.walk(path, topdown=False):
+        if files:
+            raise core.GuardError(f"unexpected unpromoted staging files: {current}")
+        for attempt in range(5):
+            try:
+                os.rmdir(current)
+                break
+            except OSError as exc:
+                if exc.errno != errno.ENOTEMPTY or attempt == 4:
+                    raise
+                time.sleep(0.2)
 
 
 def load_config(path):
@@ -203,7 +219,7 @@ def backup_root(source, backup, catalog, run_id, workers=2):
               "status": "verified-with-source-removals" if missing else "verified"}
     write_json(partial / "VERIFIED.json", record)
     # Removes only empty staging directories belonging to this run.
-    shutil.rmtree(staging)
+    remove_empty_staging(staging)
     if final.exists():
         raise core.GuardError(f"snapshot already exists: {final}")
     os.rename(partial, final)

@@ -6,12 +6,13 @@ import unittest
 from pathlib import Path
 
 from ops.storage_guard import core
+from tests import cleanup_temporary
 
 
 class AdditionalStorageGuardTests(unittest.TestCase):
     def setUp(self) -> None:
         temporary = tempfile.TemporaryDirectory()
-        self.addCleanup(temporary.cleanup)
+        self.addCleanup(cleanup_temporary, temporary)
         self.base = Path(temporary.name)
 
     def test_manifest_sidecar_detects_tampering(self) -> None:

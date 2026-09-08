@@ -9,12 +9,13 @@ from pathlib import Path
 from unittest.mock import patch
 
 from ops.storage_guard import core, monthly
+from tests import cleanup_temporary
 
 
 class MonthlyTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.temp.cleanup)
+        self.addCleanup(cleanup_temporary, self.temp)
         self.base = Path(self.temp.name)
         self.source = self.base / "source"
         self.source.mkdir()
