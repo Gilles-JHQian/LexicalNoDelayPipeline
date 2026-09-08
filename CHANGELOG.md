@@ -2,6 +2,21 @@
 
 All notable changes to the `lexical_pipeline` kernel. Newest first.
 
+## 2026-09-08 — JIA-84 monthly verified snapshots (`feat/jia84-monthly-backup`)
+
+- 接入原 storage-guard 的三个独立提交，保留已有 incident recovery CLI。
+- 新增 `monthly.py` / `monthly.json`：三棵完整数据树按运行生成快照；新文件 staging +
+  SHA-256 校验，未变文件重新校验后 hardlink 复用，更新保留旧版本，删除保留旧快照并报警。
+- Source manifest 持久保存到 home；记录原始 metadata；只通过完整校验的 root 才发布。
+  全局 flock 防重入；失败返回非零；逐 root 继续尝试；成功需 SUCCESS.json。
+- 新增 frozen-release wrapper 和 Slurm scrontab 模板：每月 9 日 00:00 ET，首轮
+  2026-09-09；common / coganlab / 2 CPU / 8 GB / 72 h。运行不依赖本机或会话。
+- 30 个 storage 测试通过，含隔离目录完整 hash restore drill；三源只读 dry-run 通过。
+- 不改变 kernel scientific API、driver、H5 协议、生产输入；无 editable install。
+  本次交付 operational backup，跟踪 JIA-84；JIA-80 仅记录关联保障，不标记分析完成。
+- 限制：/work 易失；首次快照仅代表当前可见树；不刷新时间戳；不自动清理历史/失败
+  staging；运行时写入使 root 失败；未恢复历史 raw 损失，不提供 ACL/xattr 或原 uid/gid 回放。
+
 ## 2026-09-02 — split-sign NMF：把负半边留下来 (`feat/split-sign-nmf`)
 
 `nmf.py` 原本只有两种负值处理，两种都是有损或有偏的：`truncate_negatives`

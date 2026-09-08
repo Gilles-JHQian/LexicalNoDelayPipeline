@@ -1,0 +1,13 @@
+{
+  "schema_version": 1,
+  "source_mount": "/cwork",
+  "backup_mount": "/work",
+  "backup_root": "/work/jq81/cogan_lab_box/CoganLab/JIA-84-backup/snapshots",
+  "catalog_root": "/hpc/home/jq81/repos/.jia84-backup-state/catalog",
+  "workers": 2,
+  "roots": [
+    {"id": "ecog-recon", "source": "/cwork/jq81/cogan_lab_box/ECoG_Recon"},
+    {"id": "nodelay-bids", "source": "/cwork/jq81/cogan_lab_box/CoganLab/BIDS-1.0_LexicalDecRepNoDelay/BIDS"},
+    {"id": "uniqueness-point-bids", "source": "/cwork/jq81/cogan_lab_box/CoganLab/BIDS-1.2_Uniqueness_point/BIDS"}
+  ]
+}

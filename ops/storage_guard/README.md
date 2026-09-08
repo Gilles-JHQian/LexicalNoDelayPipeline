@@ -1,5 +1,9 @@
 # JIA-84 storage guard
 
+**For the monthly scheduled backup, use [MONTHLY.md](MONTHLY.md).** The versioned
+snapshot runner supports normal file updates and preserves older versions.
+The missing-only incident recovery CLI documented below remains unchanged.
+
 This directory contains the dependency-free inventory, missing-only backup,
 audit, and restore tooling for the JIA-84 purge incident.  It protects three
 Lexical data roots on `/cwork` with secondary copies and an authoritative

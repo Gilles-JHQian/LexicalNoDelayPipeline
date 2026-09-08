@@ -36,6 +36,10 @@ contract, configured `/cwork` → `/work` roots, manifests, and dry-run-first Sl
 workflow. It never deletes or overwrites data, and metadata refresh is not
 implemented or scheduled.
 
+For unattended, version-retaining snapshots on day 9 of each month, see
+[`ops/storage_guard/MONTHLY.md`](ops/storage_guard/MONTHLY.md). The monthly runner
+is separate from the missing-only recovery CLI and uses native Slurm scheduling.
+
 ## Status
 
 Migrated out of `BIDS-1.0_LexicalDecRepNoDelay/BIDS/code` incrementally. See that
