@@ -36,3 +36,11 @@ repo's `REFACTOR_PROPOSAL.md` / `REFACTOR_MANIFEST.md` for the file-by-file plan
 
 Phase 1 (agnostic leaf modules): `decoding.decoder`, `decoding.cross_decoder`,
 `decoding.parc_utils`, `preprocess.save_bipolar_derivative`.
+
+## Decoding D1 validation (JIA-112)
+
+Pin `PYTHONPATH` to this checkout's `src` when testing a feature worktree; do not
+globally reinstall it. Run `python -m unittest discover -s tests -v` in the
+Lexical_NoDelay environment. Binary pattern inference requires permutation
+refits; preserve returned null draws and back up standard products before
+replacing them. See `ARCHITECTURE.md` for the revised pattern estimand/family.

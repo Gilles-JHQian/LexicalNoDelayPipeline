@@ -29,7 +29,8 @@ import os
 import h5py
 from mne_bids import BIDSPath
 
-from .decoder import feature_mixup, permutation_cluster_1d
+from .decoder import sample_fold, permutation_cluster_1d
+from .patterns import fit_checked
 
 logging.basicConfig(
     level=logging.INFO,
@@ -179,42 +180,6 @@ def load_roi_pair_with_intersection(
     )
 
     return X1, y1, X2, y2, common_ch
-
-
-def sample_fold(X, y, train_idx, test_idx):
-    """Sample a fold of data for cross-validation.
-    
-    Parameters
-    ----------
-    X : ndarray, shape (n_epochs, n_channels, n_times)
-        Neural data.
-    y : ndarray, shape (n_epochs,)
-        Labels.
-    train_idx : array-like
-        Indices for training set.
-    test_idx : array-like
-        Indices for test set.
-        
-    Returns
-    -------
-    X_train, X_test, y_train, y_test : ndarrays
-        Split data and labels.
-    """
-    X_train, X_test = X[train_idx].copy(), X[test_idx].copy()
-    y_train, y_test = y[train_idx].copy(), y[test_idx].copy()
-    
-    unique_classes = np.unique(y_train)
-    for cls in unique_classes:
-        idx = (y_train == cls)
-        x_cls = X_train[idx]
-        feature_mixup(x_cls, alpha=1.0, rng=42)
-        X_train[idx] = x_cls
-    
-    is_nan_test = np.isnan(X_test)
-    if is_nan_test.any():
-        X_test[is_nan_test] = np.random.normal(0, 1, int(np.sum(is_nan_test)))
-    
-    return X_train, X_test, y_train, y_test
 
 
 class DirectCrossDecoder(BaseEstimator, ClassifierMixin):
@@ -529,7 +494,7 @@ def direct_cross_domain_resolved_permutation_scores(
             x1_train_s = X1_train[..., start_sample:end_sample]
             x2_test_s = X2_test[..., start_sample:end_sample]
             
-            dec.estimator.fit(x1_train_s, y1_train)
+            fit_checked(dec.estimator, x1_train_s, y1_train)
             observed_score = scorer(dec.estimator, x2_test_s, y2_test)
 
             def one_perm(seed):
@@ -537,7 +502,7 @@ def direct_cross_domain_resolved_permutation_scores(
                 y1_train_perm = y1_train.copy()
                 r.shuffle(y1_train_perm)
                 est_p = clone(dec.estimator)
-                est_p.fit(x1_train_s, y1_train_perm)
+                fit_checked(est_p, x1_train_s, y1_train_perm)
                 return scorer(est_p, x2_test_s, y2_test)
 
             perm_score = np.asarray(Parallel(n_jobs=n_jobs, batch_size=40)(delayed(one_perm)(s) for s in seeds_fold))
@@ -685,7 +650,7 @@ def direct_cross_domain_generalized_permutation_scores(
             x1_train_s = X1_train[..., start_train:end_train]
             
             # Fit observed estimator once for this train_time
-            dec.estimator.fit(x1_train_s, y1_train)
+            fit_checked(dec.estimator, x1_train_s, y1_train)
             
             # Pre-fit all permutation estimators for this train_time (batch optimization)
             def fit_one_perm(seed):
@@ -693,7 +658,7 @@ def direct_cross_domain_generalized_permutation_scores(
                 y1_train_perm = y1_train.copy()
                 r.shuffle(y1_train_perm)
                 est_p = clone(dec.estimator)
-                est_p.fit(x1_train_s, y1_train_perm)
+                fit_checked(est_p, x1_train_s, y1_train_perm)
                 return est_p
             
             perm_estimators = Parallel(n_jobs=n_jobs, batch_size=40)(

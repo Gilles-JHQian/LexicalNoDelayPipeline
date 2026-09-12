@@ -1,15 +1,9 @@
-"""Decoding with optional pattern extraction via cross-validated permutation testing.
+"""Cross-validated decoding with label-blind fold-local imputation.
 
-Extends the ``decode_permutation_scores`` interface from ``deocder.py`` with an
-optional ``use_pattern`` flag.  When ``use_pattern=False`` the behaviour is
-identical to the original function (returns accuracy-based obs_scores,
-perm_scores, p_value).  When ``use_pattern=True`` the function additionally
-extracts spatial patterns (via ``mne.decoding.get_coef``) on the observed
-(non-permuted) CV folds only.  Pattern significance should be assessed
-downstream via cross-fold t-test + cluster correction, not via permutation.
-
-Requires the pipeline to wrap a linear model with ``LinearModel`` so that
-``get_coef(..., 'patterns_', inverse_transform=True)`` works.
+Binary forward patterns use Cov(X, score)/SD(score); see patterns.py.
+The windowed entry point preserves shuffled accuracy/pattern draws and corrects
+signed clusters over every window/channel in one family. Overlapping training
+folds are not independent observations for pattern significance.
 """
 
 import gc
@@ -18,7 +12,7 @@ import numpy as np
 from sklearn.metrics import get_scorer
 from sklearn.base import clone
 from joblib import Parallel, delayed
-from mne.decoding import get_coef
+from .patterns import fit_checked, score_pattern, pattern_cluster_family
 from tqdm import tqdm
 import logging
 
@@ -123,16 +117,13 @@ def sample_fold(
     train_idx,
     test_idx,
 ):
-    """Sample a fold of data for cross-validation."""
+    """Split and impute without labels; donors stay inside the training fold."""
     X_train, X_test = X[train_idx].copy(), X[test_idx].copy()
     y_train, y_test = y[train_idx].copy(), y[test_idx].copy()
 
-    unique_classes = np.unique(y_train)
-    for cls in unique_classes:
-        idx = (y_train == cls)
-        x_cls = X_train[idx]
-        feature_mixup(x_cls, alpha=1.0, rng=42)
-        X_train[idx] = x_cls
+    # Label-blind donors from this training fold only. Missingness must not
+    # manufacture a class signature in either observed or shuffled fits.
+    feature_mixup(X_train, alpha=1.0, rng=42)
 
     # fill remaining test NaN with noise (seeded for run-to-run reproducibility)
     is_nan_test = np.isnan(X_test)
@@ -165,10 +156,9 @@ def decode_permutation_scores(
     permutation accuracy scores, and a p-value.
 
     When ``use_pattern=True``, observed spatial patterns are extracted via
-    ``get_coef(pipeline, 'patterns_', inverse_transform=True)`` for each CV
-    fold.  Permutation patterns are NOT computed (permutation creates an
-    invalid null distribution for patterns).  Pattern significance should be
-    assessed downstream via cross-fold t-test + cluster correction.
+    ``score_pattern(pipeline, X_train)`` for each CV
+    fold. This legacy entry point returns no pattern null. Use
+    decode_windowed_permutation for valid permutation pattern inference.
 
     Parameters
     ----------
@@ -180,7 +170,7 @@ def decode_permutation_scores(
         E.g. ``MinimumNaNSplit`` or ``StratifiedKFold``.
     decoder : sklearn estimator / pipeline
         The classification pipeline.  When ``use_pattern=True``, the pipeline
-        must include ``LinearModel`` so that ``get_coef`` can extract patterns.
+        must expose a binary decision_function.
     n_jobs : int
         Number of parallel jobs (default ``-1`` = all cores).
     n_permutations : int
@@ -250,12 +240,12 @@ def decode_permutation_scores(
         X_train, X_test, y_train, y_test = sample_fold(X, y, tr, te)
 
         # ---- observed ----
-        dec.fit(X_train, y_train)
+        fit_checked(dec, X_train, y_train)
         observed_score = scorer(dec, X_test, y_test)
         obs_scores.append(observed_score)
 
         if use_pattern:
-            observed_pattern = get_coef(dec, "patterns_", inverse_transform=True)
+            observed_pattern = score_pattern(dec, X_train)
             pattern_obs_list.append(observed_pattern)
 
         # ---- permutations ----
@@ -267,7 +257,7 @@ def decode_permutation_scores(
             y_train_perm = y_train.copy()
             r.shuffle(y_train_perm)
             dec_p = clone(dec)
-            dec_p.fit(X_train, y_train_perm)
+            fit_checked(dec_p, X_train, y_train_perm)
             acc = scorer(dec_p, X_test, y_test)
             return acc
 
@@ -319,7 +309,7 @@ def decode_cv(X, y, cv, decoder, scoring="accuracy", use_pattern=False):
     y : ndarray, shape (n_epochs,)
     cv : cross-validation splitter
     decoder : sklearn pipeline
-        When *use_pattern* is ``True``, must contain ``LinearModel``.
+        When *use_pattern* is True, must expose a binary decision_function.
     scoring : str
     use_pattern : bool
 
@@ -343,11 +333,11 @@ def decode_cv(X, y, cv, decoder, scoring="accuracy", use_pattern=False):
     for tr, te in tqdm(splits, desc="Cross-validation"):
         dec = clone(decoder)
         X_train, X_test, y_train, y_test = sample_fold(X, y, tr, te)
-        dec.fit(X_train, y_train)
+        fit_checked(dec, X_train, y_train)
         obs_scores.append(scorer(dec, X_test, y_test))
         if use_pattern:
             pattern_list.append(
-                get_coef(dec, "patterns_", inverse_transform=True)
+                score_pattern(dec, X_train)
             )
         del dec, X_train, X_test, y_train, y_test
         gc.collect()
@@ -398,7 +388,7 @@ def cv_accuracy_resolved(X, y, cv, decoder, win_starts, window_samples,
         for tr, te in cv.split(Xw, y):
             dec = clone(decoder)
             X_train, X_test, y_train, y_test = sample_fold(Xw, y, tr, te)
-            dec.fit(X_train, y_train)
+            fit_checked(dec, X_train, y_train)
             fold_scores.append(scorer(dec, X_test, y_test))
             del dec, X_train, X_test, y_train, y_test
         acc[t_idx] = np.mean(fold_scores)
@@ -648,8 +638,8 @@ def sign_flip_cluster_1d(fold_values, chance, p_thresh=0.05,
 # structure is matched between observed and permuted statistics.
 #
 # Implementation deliberately reuses the existing pipeline machinery
-# (``sample_fold`` feature-mixup NaN imputation, ``clone``, ``get_coef`` Haufe
-# extraction), so the observed patterns are identical to those returned by
+# (``sample_fold`` feature-mixup NaN imputation, ``clone``, score-normalized covariance
+# extraction), so the observed patterns use the same estimand as those returned by
 # ``decode_cv(..., use_pattern=True)``.
 
 def _cv_fold_patterns(X, y, cv, decoder):
@@ -670,8 +660,8 @@ def _cv_fold_patterns(X, y, cv, decoder):
     for tr, te in splits:
         dec = clone(decoder)
         X_train, X_test, y_train, y_test = sample_fold(X, y, tr, te)
-        dec.fit(X_train, y_train)
-        patterns.append(get_coef(dec, "patterns_", inverse_transform=True))
+        fit_checked(dec, X_train, y_train)
+        patterns.append(score_pattern(dec, X_train))
         del dec, X_train, X_test, y_train, y_test
     return np.stack(patterns)
 
@@ -808,50 +798,10 @@ def pattern_ct_cluster_correction(pattern, perm_pattern, cluster_forming_p=0.10,
         Cluster-level (whole-cluster) p-values; points outside any suprathreshold
         cluster are 1.0.
     """
-    from scipy.ndimage import label as nd_label
-    from scipy.stats import norm
-
-    pattern = np.asarray(pattern, dtype=float)
-    perm_pattern = np.asarray(perm_pattern, dtype=float)
-    n_perm = perm_pattern.shape[0]
-
-    null_mean = perm_pattern.mean(axis=0)
-    null_std = np.maximum(perm_pattern.std(axis=0, ddof=1), 1e-12)
-    z_obs = (pattern - null_mean) / null_std
-    z_perm = (perm_pattern - null_mean[None]) / null_std[None]
-
-    z_crit = norm.ppf(1 - cluster_forming_p) if tails == 1 \
-        else norm.ppf(1 - cluster_forming_p / 2)
-
-    # Adjacency along time (axis=1) only; channels (axis=0) are never merged.
-    structure = np.array([[0, 0, 0], [1, 1, 1], [0, 0, 0]], dtype=int)
-
-    def _clusters(z):
-        sig = z > z_crit if tails == 1 else np.abs(z) > z_crit
-        labeled, n_cl = nd_label(sig, structure=structure)
-        comps, masses = [], []
-        for ci in range(1, n_cl + 1):
-            idx = labeled == ci
-            comps.append(idx)
-            masses.append(float(np.sum(np.abs(z[idx]))))
-        return comps, masses
-
-    obs_comps, obs_masses = _clusters(z_obs)
-
-    null_max = np.zeros(n_perm)
-    for p in range(n_perm):
-        _, masses = _clusters(z_perm[p])
-        null_max[p] = max(masses) if masses else 0.0
-
-    mask = np.zeros_like(pattern, dtype=bool)
-    p_values = np.ones_like(pattern, dtype=float)
-    for idx, mass in zip(obs_comps, obs_masses):
-        p_cl = (1.0 + np.sum(null_max >= mass)) / (n_perm + 1.0)
-        p_values[idx] = p_cl
-        if p_cl <= cluster_alpha:
-            mask[idx] = True
-
-    return mask, p_values
+    return pattern_cluster_family(
+        pattern, perm_pattern, cluster_forming_p=cluster_forming_p,
+        cluster_alpha=cluster_alpha, tails=tails,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -890,10 +840,10 @@ def _cv_one_window(Xw, y, cv, decoder, scorer, want_pattern):
     for tr, te in splits:
         dec = clone(decoder)
         X_train, X_test, y_train, y_test = sample_fold(Xw, y, tr, te)
-        dec.fit(X_train, y_train)
+        fit_checked(dec, X_train, y_train)
         accs.append(scorer(dec, X_test, y_test))
         if want_pattern:
-            pats.append(get_coef(dec, "patterns_", inverse_transform=True))
+            pats.append(score_pattern(dec, X_train))
         del dec, X_train, X_test, y_train, y_test
     return np.asarray(accs), (np.stack(pats) if want_pattern else None)
 
@@ -919,7 +869,7 @@ def decode_windowed_permutation(
     y : ndarray, shape (n_epochs,)
     cv : cross-validation splitter
     decoder : sklearn pipeline
-        Must wrap a linear model in ``LinearModel`` when ``use_pattern`` is True.
+        Must expose a binary decision_function when use_pattern is True.
     win_starts : sequence[int]
         Start sample index of each window.
     window_samples : int
@@ -955,7 +905,7 @@ def decode_windowed_permutation(
         pattern_mask  : (n_windows, n_channels, window_samples) bool       [use_pattern]
         pattern_pvalue: (n_windows, n_channels, window_samples) float      [use_pattern]
     """
-    if pattern_inference not in ("permutation", "signflip"):
+    if use_pattern and pattern_inference != "permutation":
         raise ValueError(
             f"pattern_inference must be 'permutation' or 'signflip', "
             f"got {pattern_inference!r}"
@@ -983,7 +933,7 @@ def decode_windowed_permutation(
 
     def _one_perm(y_perm):
         accs = np.empty(n_windows)
-        pats = np.empty((n_windows, n_channels, window_samples)) \
+        pats = np.empty((n_windows, n_channels, window_samples), dtype=np.float32) \
             if want_perm_pattern else None
         for t_idx, s in enumerate(win_starts):
             a, p = _cv_one_window(
@@ -1000,7 +950,8 @@ def decode_windowed_permutation(
     perm_pattern = (np.stack([p for _, p in perm])             # (P, W, C, win)
                     if want_perm_pattern else None)
 
-    out = {"accuracies": acc_folds}
+    del perm
+    out = {"accuracies": acc_folds, "perm_accuracy": perm_acc}
 
     # ---- accuracy significance (always permutation) ----
     obs_acc = acc_folds.mean(axis=0)                           # (W,)
@@ -1019,20 +970,15 @@ def decode_windowed_permutation(
     # ---- pattern significance (permutation or sign-flip) ----
     if use_pattern:
         out["pattern_obs"] = pat_folds
-        pattern_pvalue = np.ones((n_windows, n_channels, window_samples))
-        pattern_mask = np.zeros((n_windows, n_channels, window_samples), dtype=bool)
-        for t_idx in range(n_windows):
-            if pattern_inference == "permutation":
-                m, pv = pattern_ct_cluster_correction(
-                    pat_folds[:, t_idx].mean(axis=0), perm_pattern[:, t_idx],
-                    cluster_forming_p=cluster_forming_p,
-                    cluster_alpha=cluster_alpha, tails=2,
-                )
-            else:  # signflip
-                pv = sign_flip_test(pat_folds[:, t_idx], chance=0.0, tails=2)
-                m = pv <= cluster_alpha
-            pattern_pvalue[t_idx] = pv
-            pattern_mask[t_idx] = m
+        if pattern_inference == "permutation":
+            pattern_mask, pattern_pvalue = pattern_cluster_family(
+                pat_folds.mean(axis=0), perm_pattern,
+                cluster_forming_p=cluster_forming_p,
+                cluster_alpha=cluster_alpha, tails=2,
+            )
+            out["perm_pattern"] = perm_pattern
+        else:
+            raise ValueError("Overlapping CV folds are not independent sign-flip samples; use permutation")
         out["pattern_pvalue"] = pattern_pvalue
         out["pattern_mask"] = pattern_mask
 

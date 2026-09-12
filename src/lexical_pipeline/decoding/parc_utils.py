@@ -14,6 +14,28 @@ downstream. Two schemes:
 from __future__ import annotations
 
 import pandas as pd
+import numpy as np
+
+
+DECODING_EXCLUDED_ROIS = frozenset({
+    'Unknown', 'WM', 'Left-Cerebral-White-Matter', 'Right-Cerebral-White-Matter',
+})
+
+
+def decoding_channel_indices(channels, parc):
+    """Exact contact/pair lookup, preserving input order; reject unmapped names.
+
+    Use the uncollapsed, pinned parcellation (production UP: proc-3mm).
+    Intersection and other anatomical labels are not silently excluded.
+    """
+    if parc['name'].duplicated().any() or parc['roi'].isna().any():
+        raise ValueError('Parcellation must have unique names and nonempty ROIs')
+    names = np.asarray(channels).astype(str)
+    mapping = parc.set_index('name')['roi']
+    missing = sorted(set(names) - set(mapping.index))
+    if missing:
+        raise ValueError(f'Channels missing from pinned parcellation: {missing[:20]}')
+    return np.flatnonzero(~mapping.loc[names].isin(DECODING_EXCLUDED_ROIS).to_numpy())
 
 
 COARSE_LOBE_MAP = {
@@ -122,7 +144,7 @@ def process_parc(
     y_threshold: float = 0.0,
     scheme: str = 'fine',
 ) -> pd.DataFrame:
-    parc_ = parc.copy()
+    parc_ = parc.loc[~parc['roi'].isin(DECODING_EXCLUDED_ROIS)].copy()
     if scheme == 'fine':
         parc_['roi'] = parc_['roi'].replace(
             {'PrG': 'SMC', 'PoG': 'SMC', 'Subcentral': 'SMC'}

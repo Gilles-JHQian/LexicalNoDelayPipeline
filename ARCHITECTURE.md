@@ -583,22 +583,28 @@ lags).
 
 ## `decoding` — task-agnostic decoders
 
-### `decoder.py` — within-domain CV permutation decoding
-Cross-validated permutation decoding with optional spatial-pattern extraction.
-- **`decode_permutation_scores(X, y, cv, decoder, n_jobs, n_permutations, scoring,
-  random_state, use_pattern)`** — `use_pattern=False` reproduces the original
-  accuracy-based `(obs_scores, perm_scores, p_value)`; `use_pattern=True`
-  additionally extracts spatial **patterns** via `mne.decoding.get_coef(...,
-  'patterns_', inverse_transform=True)` on the observed (non-permuted) folds only
-  (needs the pipeline's linear model wrapped in `LinearModel`). Pattern
-  significance is meant to be assessed downstream by cross-fold t-test + cluster
-  correction, not by permutation. Helpers: `feature_mixup` (per-feature NaN
-  interpolation via mixup), `sample_fold`, `decode_cv`, `cv_accuracy_resolved`
-  (mean CV accuracy per sliding window).
-- **1-D cluster corrections:** `permutation_cluster_1d(obs, perm, p_thresh,
-  cluster_alpha, tails)` (cluster correction over time from a label-permutation
-  null) and the sign-flip family: `_generate_sign_flips`, `sign_flip_test`,
-  `sign_flip_cluster_1d`.
+### `decoder.py` and `patterns.py` — within-domain CV permutation decoding
+
+D1 (JIA-112): `sample_fold` imputes training NaNs with pooled label-blind
+feature mixup; test noise uses a fixed seed. Observed and null refits share the
+same procedure. Binary `score_pattern` computes Cov(X_train, decision_score)
+/ SD(decision_score), in input units, positive towards estimator.classes_[1].
+Affine inverse-transform means never enter a pattern. `fit_checked` raises on
+ConvergenceWarning; drivers must use a sufficient fixed max_iter.
+
+`decode_windowed_permutation` returns observed accuracy/pattern arrays, masks
+and corrected p-values, plus `perm_accuracy` and `perm_pattern`. Drivers must
+preserve those draws, preferably in a centralized metadata sidecar. Signed
+temporal clusters never join electrodes, windows or opposite signs. A single
+max-mass null corrects ALL windows/channels in the call. Production pattern
+inference uses whole-label permutations with CV rebuilt for each shuffle;
+fold sign-flipping is rejected because training folds overlap.
+
+`parc_utils.decoding_channel_indices` validates exact names against a pinned
+parcellation, excludes only Unknown/WM/Left- or Right-Cerebral-White-Matter,
+and preserves input order. `process_parc` removes those rows before ROI
+collapsing. Drivers must intersect the allowed names even for ROI=all and
+filter legacy prepared inputs before training. Trial policies are unchanged.
 
 ### `cross_decoder.py` — direct cross-domain decoding
 For source/target domains that **share the same electrode channels** (e.g.

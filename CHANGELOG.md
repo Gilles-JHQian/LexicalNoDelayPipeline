@@ -2,6 +2,12 @@
 
 All notable changes to the `lexical_pipeline` kernel. Newest first.
 
+## 2026-09-11 — Decoding D1 (JIA-112)
+
+训练内缺失值以 pooled、label-blind feature mixup 填补，cross/within 共用同一实现和固定 test-noise seed。`patterns.score_pattern` 直接计算 Cov(X, score)/SD(score)，移除 affine offset 和任意 score scale；正方向为 class 1。所有窗口/电极共用 signed temporal-cluster max-mass null，不连接相反符号；拒绝以重叠 CV folds 做 sign-flip 推断。windowed API 返回 `perm_accuracy`/`perm_pattern` 供 driver 集中保存原始 null，标准产品不增加平行版本。收敛警告视为失败。
+
+`parc_utils.decoding_channel_indices` 用真实 contact/pair 严格映射并保持顺序；`process_parc` 排除 WM/Unknown。driver 的 all-ROI 和 train guard 必须调用对应规则。行为筛选仍由 driver 决定，D1 不改变响应/NOISY_BSL 政策。
+
 ## 2026-09-02 — split-sign NMF：把负半边留下来 (`feat/split-sign-nmf`)
 
 `nmf.py` 原本只有两种负值处理，两种都是有损或有偏的：`truncate_negatives`
