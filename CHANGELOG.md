@@ -2,6 +2,17 @@
 
 All notable changes to the `lexical_pipeline` kernel. Newest first.
 
+## 2026-09-13 — Permutation-only convergence tolerance (JIA-132)
+
+Keep observed decoding fits strict: a `ConvergenceWarning` still aborts the
+cell. Label-permutation fits may reach the estimator iteration cap because they
+only construct the empirical null; retain those draws at the requested
+`max_iter`, suppress per-fit log flooding, and return a
+`perm_nonconverged[permutation, window]` fold-count matrix for audit. The driver
+saves that matrix beside `perm_accuracy`/`perm_pattern` and records the aggregate
+count in the result H5. No estimator, iteration cap, CV, seed or inference
+parameter changes.
+
 ## 2026-09-11 — Decoding D1 (JIA-112)
 
 训练内缺失值以 pooled、label-blind feature mixup 填补，cross/within 共用同一实现和固定 test-noise seed。`patterns.score_pattern` 直接计算 Cov(X, score)/SD(score)，移除 affine offset 和任意 score scale；正方向为 class 1。所有窗口/电极共用 signed temporal-cluster max-mass null，不连接相反符号；拒绝以重叠 CV folds 做 sign-flip 推断。windowed API 返回 `perm_accuracy`/`perm_pattern` 供 driver 集中保存原始 null，标准产品不增加平行版本。收敛警告视为失败。

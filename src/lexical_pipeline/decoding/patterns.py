@@ -12,11 +12,24 @@ from scipy.stats import norm
 from sklearn.exceptions import ConvergenceWarning
 
 
-def fit_checked(estimator, X, y):
-    """Do not publish observed or null fits that failed to converge."""
-    with warnings.catch_warnings():
-        warnings.simplefilter("error", ConvergenceWarning)
+def fit_checked(estimator, X, y, *, allow_nonconvergence=False):
+    """Fit with strict observed convergence and auditable null tolerance.
+
+    A non-converged observed fit is invalid and raises.  A label-permutation
+    fit may be retained because it is only a draw from the empirical null; in
+    that case the warning is captured and exposed on the fitted estimator so
+    the caller can count and save it without flooding worker logs.
+    """
+    with warnings.catch_warnings(record=allow_nonconvergence) as caught:
+        warnings.simplefilter(
+            "always" if allow_nonconvergence else "error",
+            ConvergenceWarning,
+        )
         estimator.fit(X, y)
+    estimator.lexical_pipeline_nonconverged_ = bool(
+        allow_nonconvergence
+        and any(issubclass(item.category, ConvergenceWarning) for item in caught)
+    )
     return estimator
 
 

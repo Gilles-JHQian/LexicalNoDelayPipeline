@@ -822,7 +822,8 @@ def pattern_ct_cluster_correction(pattern, perm_pattern, cluster_forming_p=0.10,
 #   - "signflip": the permutation batch computes accuracy only; the pattern is
 #     tested with the cross-fold sign-flip test on the observed per-fold patterns.
 
-def _cv_one_window(Xw, y, cv, decoder, scorer, want_pattern):
+def _cv_one_window(Xw, y, cv, decoder, scorer, want_pattern,
+                   allow_nonconvergence=False):
     """Per-fold accuracy (and optionally pattern) for a single window.
 
     Mirrors ``decode_cv``'s observed pass (same ``sample_fold`` imputation and
@@ -832,20 +833,29 @@ def _cv_one_window(Xw, y, cv, decoder, scorer, want_pattern):
     -------
     acc : ndarray, shape (n_folds,)
     pat : ndarray, shape (n_folds, n_channels, window_samples) or None
+    nonconverged : int
+        Number of fold fits that emitted ``ConvergenceWarning``. Always zero
+        for the strict observed path because such a warning raises there.
     """
     splits = list(cv.split(Xw, y))
     if not splits:
         raise ValueError("CV splitter produced no splits")
     accs, pats = [], ([] if want_pattern else None)
+    nonconverged = 0
     for tr, te in splits:
         dec = clone(decoder)
         X_train, X_test, y_train, y_test = sample_fold(Xw, y, tr, te)
-        fit_checked(dec, X_train, y_train)
+        fit_checked(
+            dec, X_train, y_train,
+            allow_nonconvergence=allow_nonconvergence,
+        )
+        nonconverged += int(dec.lexical_pipeline_nonconverged_)
         accs.append(scorer(dec, X_test, y_test))
         if want_pattern:
             pats.append(score_pattern(dec, X_train))
         del dec, X_train, X_test, y_train, y_test
-    return np.asarray(accs), (np.stack(pats) if want_pattern else None)
+    return (np.asarray(accs), (np.stack(pats) if want_pattern else None),
+            nonconverged)
 
 
 def decode_windowed_permutation(
@@ -904,6 +914,7 @@ def decode_windowed_permutation(
         pattern_obs   : (n_folds, n_windows, n_channels, window_samples)  [use_pattern]
         pattern_mask  : (n_windows, n_channels, window_samples) bool       [use_pattern]
         pattern_pvalue: (n_windows, n_channels, window_samples) float      [use_pattern]
+        perm_nonconverged : (n_permutations, n_windows) integer fold counts
     """
     if use_pattern and pattern_inference != "permutation":
         raise ValueError(
@@ -923,8 +934,8 @@ def decode_windowed_permutation(
         )
         for s in win_starts
     )
-    acc_folds = np.stack([a for a, _ in obs], axis=1)          # (F, W)
-    pat_folds = (np.stack([p for _, p in obs], axis=1)          # (F, W, C, win)
+    acc_folds = np.stack([a for a, _, _ in obs], axis=1)       # (F, W)
+    pat_folds = (np.stack([p for _, p, _ in obs], axis=1)       # (F, W, C, win)
                  if use_pattern else None)
 
     # ---- one permutation batch (shared shuffles for accuracy + pattern) ----
@@ -935,23 +946,37 @@ def decode_windowed_permutation(
         accs = np.empty(n_windows)
         pats = np.empty((n_windows, n_channels, window_samples), dtype=np.float32) \
             if want_perm_pattern else None
+        nonconverged = np.zeros(n_windows, dtype=np.int16)
         for t_idx, s in enumerate(win_starts):
-            a, p = _cv_one_window(
+            a, p, p_nonconverged = _cv_one_window(
                 X[..., s:s + window_samples], y_perm, cv, decoder, scorer,
-                want_perm_pattern,
+                want_perm_pattern, allow_nonconvergence=True,
             )
             accs[t_idx] = a.mean()
             if want_perm_pattern:
                 pats[t_idx] = p.mean(axis=0)
-        return accs, pats
+            nonconverged[t_idx] = p_nonconverged
+        return accs, pats, nonconverged
 
     perm = Parallel(n_jobs=n_jobs)(delayed(_one_perm)(yp) for yp in perm_labels)
-    perm_acc = np.stack([a for a, _ in perm])                  # (P, W)
-    perm_pattern = (np.stack([p for _, p in perm])             # (P, W, C, win)
+    perm_acc = np.stack([a for a, _, _ in perm])               # (P, W)
+    perm_pattern = (np.stack([p for _, p, _ in perm])          # (P, W, C, win)
                     if want_perm_pattern else None)
+    perm_nonconverged = np.stack([n for _, _, n in perm])      # (P, W), fold counts
+    n_nonconverged = int(perm_nonconverged.sum())
+    if n_nonconverged:
+        logger.warning(
+            "%d/%d permutation-null fold fits reached the estimator iteration "
+            "cap; retained by policy and recorded in perm_nonconverged",
+            n_nonconverged, n_permutations * n_windows * cv.get_n_splits(X, y),
+        )
 
     del perm
-    out = {"accuracies": acc_folds, "perm_accuracy": perm_acc}
+    out = {
+        "accuracies": acc_folds,
+        "perm_accuracy": perm_acc,
+        "perm_nonconverged": perm_nonconverged,
+    }
 
     # ---- accuracy significance (always permutation) ----
     obs_acc = acc_folds.mean(axis=0)                           # (W,)

@@ -1,4 +1,5 @@
 import unittest
+import warnings
 import numpy as np
 import pandas as pd
 from mne.decoding import Vectorizer, LinearModel
@@ -6,9 +7,10 @@ from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
 from sklearn.decomposition import PCA
 from sklearn.svm import LinearSVC
+from sklearn.exceptions import ConvergenceWarning
 from sklearn.model_selection import StratifiedKFold
 from lexical_pipeline.decoding.decoder import sample_fold, decode_windowed_permutation
-from lexical_pipeline.decoding.patterns import score_pattern, signed_clusters, pattern_cluster_family
+from lexical_pipeline.decoding.patterns import fit_checked, score_pattern, signed_clusters, pattern_cluster_family
 from lexical_pipeline.decoding.parc_utils import decoding_channel_indices
 
 
@@ -82,7 +84,21 @@ class D1Tests(unittest.TestCase):
             [0, 3], 3, n_permutations=9, n_jobs=1)
         self.assertEqual(result['perm_pattern'].shape, (9, 2, 3, 3))
         self.assertEqual(result['perm_accuracy'].shape, (9, 2))
+        self.assertEqual(result['perm_nonconverged'].shape, (9, 2))
+        self.assertEqual(result['perm_nonconverged'].sum(), 0)
         self.assertGreater(result['pattern_obs'][:, :, 0].mean(), .5)
+
+    def test_only_permutation_fits_may_retain_nonconvergence(self):
+        class AlwaysWarns:
+            def fit(self, X, y):
+                warnings.warn('iteration cap', ConvergenceWarning)
+                return self
+
+        with self.assertRaises(ConvergenceWarning):
+            fit_checked(AlwaysWarns(), self.X, self.y)
+        fitted = fit_checked(
+            AlwaysWarns(), self.X, self.y, allow_nonconvergence=True)
+        self.assertTrue(fitted.lexical_pipeline_nonconverged_)
 
     def test_exact_anatomy_filter(self):
         parc = pd.DataFrame({'name':['S_A1','S_A1-A2','S_B1','S_C1'],
