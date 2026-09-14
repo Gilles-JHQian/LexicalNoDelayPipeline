@@ -1,5 +1,6 @@
 import unittest
 import warnings
+from unittest.mock import patch
 import numpy as np
 import pandas as pd
 from mne.decoding import Vectorizer, LinearModel
@@ -12,6 +13,10 @@ from sklearn.model_selection import StratifiedKFold
 from lexical_pipeline.decoding.decoder import sample_fold, decode_windowed_permutation
 from lexical_pipeline.decoding.patterns import fit_checked, score_pattern, signed_clusters, pattern_cluster_family
 from lexical_pipeline.decoding.parc_utils import decoding_channel_indices
+from lexical_pipeline.decoding.cross_decoder import (
+    DirectCrossDecoder,
+    direct_cross_domain_generalized_permutation_scores,
+)
 
 
 class D1Tests(unittest.TestCase):
@@ -99,6 +104,45 @@ class D1Tests(unittest.TestCase):
         fitted = fit_checked(
             AlwaysWarns(), self.X, self.y, allow_nonconvergence=True)
         self.assertTrue(fitted.lexical_pipeline_nonconverged_)
+
+    def test_cross_generalization_retains_and_audits_only_null_nonconvergence(self):
+        calls = []
+
+        def audited_fit(estimator, X, y, allow_nonconvergence=False):
+            calls.append(allow_nonconvergence)
+            estimator.fit(X, y)
+            estimator.lexical_pipeline_nonconverged_ = allow_nonconvergence
+            return estimator
+
+        decoder = DirectCrossDecoder(self.model)
+        with patch(
+            'lexical_pipeline.decoding.cross_decoder.fit_checked',
+            side_effect=audited_fit,
+        ):
+            result = direct_cross_domain_generalized_permutation_scores(
+                self.X, self.y, self.X, self.y,
+                StratifiedKFold(2, shuffle=True, random_state=42),
+                decoder,
+                n_permutations=3,
+                n_jobs=1,
+                window=.5,
+                step=.5,
+                fs=6,
+                train_tmin=0,
+                train_tmax=1,
+                test_tmin=0,
+                test_tmax=1,
+                return_nonconvergence=True,
+            )
+
+        obs, null, pvals, nonconverged = result
+        self.assertEqual(obs.shape, (2, 2, 2))
+        self.assertEqual(null.shape, (2, 2, 3, 2))
+        self.assertEqual(pvals.shape, (2, 2))
+        self.assertEqual(nonconverged.shape, (2, 3, 2))
+        self.assertTrue(nonconverged.all())
+        self.assertEqual(calls.count(False), 4)
+        self.assertEqual(calls.count(True), 12)
 
     def test_exact_anatomy_filter(self):
         parc = pd.DataFrame({'name':['S_A1','S_A1-A2','S_B1','S_C1'],

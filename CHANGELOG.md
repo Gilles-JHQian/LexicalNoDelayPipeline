@@ -2,6 +2,15 @@
 
 All notable changes to the `lexical_pipeline` kernel. Newest first.
 
+## 2026-09-14 — Cross-decoder permutation convergence audit (JIA-112)
+
+Extend the existing permutation-only convergence policy to direct whole-window,
+resolved and temporal-generalization cross decoders. Observed fits still fail on
+`ConvergenceWarning`; null fits are retained at the caller's unchanged iteration
+cap and counted without per-fit warning floods. Optional audit returns preserve
+the existing three-value APIs. Generalization counts one fitted null model per
+train-time/permutation/fold rather than duplicating it across test times.
+
 ## 2026-09-14 — repository protocol cleanup (JIA-136)
 
 Replace the temporary JIA-80-only agent note with the persistent kernel role and
