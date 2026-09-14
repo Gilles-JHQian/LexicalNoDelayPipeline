@@ -303,6 +303,7 @@ def direct_cross_domain_permutation_scores(
     n_permutations: int = 10,
     n_jobs: int = -1,
     random_state: int = 42,
+    return_nonconvergence: bool = False,
 ):
     """Cross-domain permutation test without CCA alignment.
     
@@ -342,6 +343,10 @@ def direct_cross_domain_permutation_scores(
         Permutation scores per fold.
     p_value : float
         One-sided p-value (proportion of permutations >= observed mean).
+    perm_nonconverged : ndarray, shape (n_folds, n_permutations), optional
+        Boolean audit of permutation fits that reached the estimator iteration
+        cap. Returned only when ``return_nonconvergence=True``. Observed fits
+        remain strict and raise on nonconvergence.
     """
     scorer = get_scorer(scoring)
     splits = list(cv.split(X1, y1))
@@ -350,6 +355,7 @@ def direct_cross_domain_permutation_scores(
     
     obs_scores = []
     perm_scores = []
+    perm_nonconverged = []
     
     for fold_idx, (tr, te) in enumerate(tqdm(splits, desc="Cross-validation")):
         dec = clone(cross_decoder)
@@ -358,8 +364,8 @@ def direct_cross_domain_permutation_scores(
         X2_train, X2_test, y2_train, y2_test = sample_fold(X2, y2, tr, te)
         
         # Fit on X1_train, score on X2_test
-        dec.fit(X1_train, y1_train)
-        observed_score = scorer(dec, X2_test, y2_test)
+        fit_checked(dec.estimator, X1_train, y1_train)
+        observed_score = scorer(dec.estimator, X2_test, y2_test)
         obs_scores.append(observed_score)
         
         # Permutation test - generate different seeds per fold
@@ -371,23 +377,40 @@ def direct_cross_domain_permutation_scores(
             y1_train_perm = y1_train.copy()
             r.shuffle(y1_train_perm)
             est_p = clone(dec.estimator)
-            est_p.fit(X1_train, y1_train_perm)
-            return scorer(est_p, X2_test, y2_test)
-
-        perm_score = np.asarray(
-            Parallel(n_jobs=n_jobs)(
-                delayed(one_perm)(s) for s in tqdm(seeds_fold, desc="Permutations", leave=False)
+            fit_checked(
+                est_p, X1_train, y1_train_perm, allow_nonconvergence=True,
             )
+            return (
+                scorer(est_p, X2_test, y2_test),
+                bool(getattr(est_p, "lexical_pipeline_nonconverged_", False)),
+            )
+
+        perm_result = Parallel(n_jobs=n_jobs)(
+            delayed(one_perm)(s)
+            for s in tqdm(seeds_fold, desc="Permutations", leave=False)
+        )
+        perm_score = np.asarray([result[0] for result in perm_result])
+        perm_nonconverged.append(
+            np.asarray([result[1] for result in perm_result], dtype=bool)
         )
         perm_scores.append(perm_score)
         
     score = np.mean(obs_scores)
     perm_scores = np.stack(perm_scores)
+    perm_nonconverged = np.stack(perm_nonconverged)
+    logger.info(
+        "Permutation nonconvergence audit: %d/%d fits retained",
+        int(perm_nonconverged.sum()),
+        int(perm_nonconverged.size),
+    )
     
     # p-value (greater is better metric)
     p_value = (np.sum(perm_scores.mean(axis=0) >= score) + 1.0) / (n_permutations + 1.0)
     
-    return obs_scores, perm_scores, p_value
+    result = (obs_scores, perm_scores, p_value)
+    if return_nonconvergence:
+        return (*result, perm_nonconverged)
+    return result
 
 
 def direct_cross_domain_resolved_permutation_scores(
@@ -406,6 +429,7 @@ def direct_cross_domain_resolved_permutation_scores(
     fs: int = 128,
     tmin: float = 0,
     tmax: float = 0.5,
+    return_nonconvergence: bool = False,
 ):
     """Time-resolved cross-domain decoding without CCA, with a 1-D cluster permutation test.
 
@@ -456,6 +480,9 @@ def direct_cross_domain_resolved_permutation_scores(
     pvals_corrected : ndarray, shape (T,)
         Cluster-corrected (whole-cluster) per-time p-values (one-sided;
         greater-is-better). Time points outside any suprathreshold cluster are 1.0.
+    perm_nonconverged : ndarray, shape (T, n_permutations, n_folds), optional
+        Boolean audit of permutation fits retained at the iteration cap. Returned
+        only when ``return_nonconvergence=True``. Observed fits remain strict.
     """
     scorer = get_scorer(scoring)
     splits = list(cv.split(X1, y1))
@@ -469,6 +496,9 @@ def direct_cross_domain_resolved_permutation_scores(
     n_folds = len(splits)
     obs_scores = np.empty((len(time_points), n_folds))
     perm_scores = np.empty((len(time_points), n_permutations, n_folds))
+    perm_nonconverged = np.zeros(
+        (len(time_points), n_permutations, n_folds), dtype=bool,
+    )
     
     for fold_idx, (tr, te) in enumerate(tqdm(splits, desc="Cross-validation")):
         
@@ -502,10 +532,22 @@ def direct_cross_domain_resolved_permutation_scores(
                 y1_train_perm = y1_train.copy()
                 r.shuffle(y1_train_perm)
                 est_p = clone(dec.estimator)
-                fit_checked(est_p, x1_train_s, y1_train_perm)
-                return scorer(est_p, x2_test_s, y2_test)
+                fit_checked(
+                    est_p, x1_train_s, y1_train_perm,
+                    allow_nonconvergence=True,
+                )
+                return (
+                    scorer(est_p, x2_test_s, y2_test),
+                    bool(getattr(est_p, "lexical_pipeline_nonconverged_", False)),
+                )
 
-            perm_score = np.asarray(Parallel(n_jobs=n_jobs, batch_size=40)(delayed(one_perm)(s) for s in seeds_fold))
+            perm_result = Parallel(n_jobs=n_jobs, batch_size=40)(
+                delayed(one_perm)(s) for s in seeds_fold
+            )
+            perm_score = np.asarray([result[0] for result in perm_result])
+            perm_nonconverged[t_idx, :, fold_idx] = [
+                result[1] for result in perm_result
+            ]
             
             obs_scores[t_idx, fold_idx] = observed_score
             perm_scores[t_idx, :, fold_idx] = perm_score
@@ -521,7 +563,15 @@ def direct_cross_domain_resolved_permutation_scores(
         observed_t, perm_t.T, p_thresh=0.05, cluster_alpha=0.05, tails=1,
     )
 
-    return obs_scores, perm_scores, pvals_corrected
+    logger.info(
+        "Permutation nonconvergence audit: %d/%d fits retained",
+        int(perm_nonconverged.sum()),
+        int(perm_nonconverged.size),
+    )
+    result = (obs_scores, perm_scores, pvals_corrected)
+    if return_nonconvergence:
+        return (*result, perm_nonconverged)
+    return result
 
 
 def direct_cross_domain_generalized_permutation_scores(
@@ -544,6 +594,7 @@ def direct_cross_domain_generalized_permutation_scores(
     test_tmax: float = 0.5,
     cluster_forming_p: float = 0.05,
     cluster_alpha: float = 0.05,
+    return_nonconvergence: bool = False,
 ):
     """Temporal generalization (train-time × test-time) decoding without CCA, with a 2D cluster permutation test.
 
@@ -607,6 +658,11 @@ def direct_cross_domain_generalized_permutation_scores(
         any suprathreshold cluster are 1.0. NOTE: these are cluster-level p-values — a significant
         cluster means an effect exists somewhere in it, and does NOT license per-cell / extent
         claims (Sassenhagen & Draschkow, 2019).
+    perm_nonconverged : ndarray, shape (T_train, n_permutations, n_folds), optional
+        Boolean audit of permutation fits retained at the iteration cap. Each
+        fit is counted once at its train-time/permutation/fold coordinate even
+        though it is reused across all test-time windows. Returned only when
+        ``return_nonconvergence=True``. Observed fits remain strict.
     """
     scorer = get_scorer(scoring)
     splits = list(cv.split(X1, y1))
@@ -625,6 +681,9 @@ def direct_cross_domain_generalized_permutation_scores(
     n_folds = len(splits)
     obs_scores = np.empty((len(train_time_points), len(test_time_points), n_folds))
     perm_scores = np.empty((len(train_time_points), len(test_time_points), n_permutations, n_folds))
+    perm_nonconverged = np.zeros(
+        (len(train_time_points), n_permutations, n_folds), dtype=bool,
+    )
     
     for fold_idx, (tr, te) in enumerate(tqdm(splits, desc="Cross-validation")):
         
@@ -658,12 +717,22 @@ def direct_cross_domain_generalized_permutation_scores(
                 y1_train_perm = y1_train.copy()
                 r.shuffle(y1_train_perm)
                 est_p = clone(dec.estimator)
-                fit_checked(est_p, x1_train_s, y1_train_perm)
-                return est_p
-            
-            perm_estimators = Parallel(n_jobs=n_jobs, batch_size=40)(
+                fit_checked(
+                    est_p, x1_train_s, y1_train_perm,
+                    allow_nonconvergence=True,
+                )
+                return (
+                    est_p,
+                    bool(getattr(est_p, "lexical_pipeline_nonconverged_", False)),
+                )
+
+            perm_result = Parallel(n_jobs=n_jobs, batch_size=40)(
                 delayed(fit_one_perm)(s) for s in seeds_fold
             )
+            perm_estimators = [result[0] for result in perm_result]
+            perm_nonconverged[train_t_idx, :, fold_idx] = [
+                result[1] for result in perm_result
+            ]
             
             # Now evaluate on all test_times (only predict, no fit - much faster)
             for test_t_idx, test_time_end in enumerate(test_time_points):
@@ -749,5 +818,13 @@ def direct_cross_domain_generalized_permutation_scores(
     logger.info(f"  2D cluster correction (mass, forming p={cluster_forming_p}, "
                 f"alpha={cluster_alpha}): {obs_n_cl} observed clusters, "
                 f"{mask.sum()} significant cells")
+    logger.info(
+        "Permutation nonconvergence audit: %d/%d fits retained",
+        int(perm_nonconverged.sum()),
+        int(perm_nonconverged.size),
+    )
 
-    return obs_scores, perm_scores, pvals_corrected
+    result = (obs_scores, perm_scores, pvals_corrected)
+    if return_nonconvergence:
+        return (*result, perm_nonconverged)
+    return result
