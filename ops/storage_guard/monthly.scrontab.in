@@ -1,0 +1,14 @@
+# BEGIN JIA-84 MONTHLY BACKUP
+# DCC controller local time: America/New_York; first run 2026-09-09 00:00.
+#SCRON --job-name=jia84-monthly-backup
+#SCRON --account=coganlab
+#SCRON --partition=common
+#SCRON --cpus-per-task=2
+#SCRON --mem=8G
+#SCRON --time=3-00:00:00
+#SCRON --chdir=@RELEASE@
+#SCRON --output=@STATE@/logs/slurm-%A_%a.out
+#SCRON --error=@STATE@/logs/slurm-%A_%a.err
+#SCRON --open-mode=append
+0 0 9 * * /bin/bash @RELEASE@/ops/storage_guard/run_monthly.sh
+# END JIA-84 MONTHLY BACKUP

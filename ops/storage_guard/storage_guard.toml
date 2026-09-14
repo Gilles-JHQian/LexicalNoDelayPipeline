@@ -1,0 +1,26 @@
+schema_version = 1
+
+[defaults]
+# Immutable manifests and per-run records live separately from the copied data.
+catalog_root = "/work/jq81/cogan_lab_box/CoganLab/JIA-84-backup/catalog"
+workers = 2
+
+# New, missing files keep their copy-time timestamps on /work.  Their original
+# source timestamps and mode are recorded in the immutable manifest for restore.
+# This is not a periodic metadata refresh: an existing backup is never touched.
+metadata_policy = "safe-scratch"
+
+[[roots]]
+id = "ecog-recon"
+source_root = "/cwork/jq81/cogan_lab_box/ECoG_Recon"
+backup_root = "/work/jq81/cogan_lab_box/CoganLab/JIA-84-backup/data/ECoG_Recon"
+
+[[roots]]
+id = "nodelay-bids"
+source_root = "/cwork/jq81/cogan_lab_box/CoganLab/BIDS-1.0_LexicalDecRepNoDelay/BIDS"
+backup_root = "/work/jq81/cogan_lab_box/CoganLab/JIA-84-backup/data/BIDS-1.0_LexicalDecRepNoDelay/BIDS"
+
+[[roots]]
+id = "uniqueness-point-bids"
+source_root = "/cwork/jq81/cogan_lab_box/CoganLab/BIDS-1.2_Uniqueness_point/BIDS"
+backup_root = "/work/jq81/cogan_lab_box/CoganLab/JIA-84-backup/data/BIDS-1.2_Uniqueness_point/BIDS"

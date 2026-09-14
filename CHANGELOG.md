@@ -19,6 +19,24 @@ parameter changes.
 
 `parc_utils.decoding_channel_indices` 用真实 contact/pair 严格映射并保持顺序；`process_parc` 排除 WM/Unknown。driver 的 all-ROI 和 train guard 必须调用对应规则。行为筛选仍由 driver 决定，D1 不改变响应/NOISY_BSL 政策。
 
+## 2026-09-08 — JIA-84 monthly verified snapshots (`feat/jia84-monthly-backup`)
+
+- Slurm `/work` smoke 首次仅在测试目录清理时遇到 NFS `ENOTEMPTY`。测试清理加入
+  有限重试；生产 staging 只删除空目录并对同类可见性延迟有限重试，不递归删除文件。
+  旧 deterministic-scan 测试排除 mount-dependent atime，仍比较其余 metadata 与路径顺序。
+- 接入原 storage-guard 的三个独立提交，保留已有 incident recovery CLI。
+- 新增 `monthly.py` / `monthly.json`：三棵完整数据树按运行生成快照；新文件 staging +
+  SHA-256 校验，未变文件重新校验后 hardlink 复用，更新保留旧版本，删除保留旧快照并报警。
+- Source manifest 持久保存到 home；记录原始 metadata；只通过完整校验的 root 才发布。
+  全局 flock 防重入；失败返回非零；逐 root 继续尝试；成功需 SUCCESS.json。
+- 新增 frozen-release wrapper 和 Slurm scrontab 模板：每月 9 日 00:00 ET，首轮
+  2026-09-09；common / coganlab / 2 CPU / 8 GB / 72 h。运行不依赖本机或会话。
+- 30 个 storage 测试通过，含隔离目录完整 hash restore drill；三源只读 dry-run 通过。
+- 不改变 kernel scientific API、driver、H5 协议、生产输入；无 editable install。
+  本次交付 operational backup，跟踪 JIA-84；JIA-80 仅记录关联保障，不标记分析完成。
+- 限制：/work 易失；首次快照仅代表当前可见树；不刷新时间戳；不自动清理历史/失败
+   staging；运行时写入使 root 失败；未恢复历史 raw 损失，不提供 ACL/xattr 或原 uid/gid 回放。
+
 ## 2026-09-05 — fixed-network P1 preparation (`feat/nmf-component-decoding`, JIA-80)
 
 Add name-validated NMF argmax groups, identity-aligned pseudo-population assembly,
@@ -104,6 +122,28 @@ vs 噪声 0.137 / 0.758）。所以 Semi-NMF 这条线上**两个稳定性指标
 
 `explained_energy` 仍然单调爬升、**不能**用来选 k；`silhouette_cosine` 在原始
 mixed-sign `V` 上算，描述的是 `argmax(W)` 分区而非分解本身。
+## 2026-09-01 — JIA-84 purge inventory and missing-only storage guard (`fix/jia-84-storage-guard`)
+
+`/cwork` purge 已造成 recon 与 NoDelay clean 数据缺失。本次新增一个与科学 kernel 隔离、
+只依赖 Python stdlib 的 operational storage guard，负责三套 Lexical 数据树的完整清单、
+`/work` secondary copy、审计与 missing-only 恢复。
+
+### Added
+
+- `ops/storage_guard`：原子 JSONL source-truth manifest、SHA-256 sidecar、staging 后发布、
+  audit 与 restore primitives。原始 mode/uid/gid/atime/mtime/ctime 等 metadata 存在
+  immutable manifest，不依赖 `/work` 副本的当前时间戳。
+- `storage_guard.toml`：显式列出 ECoG_Recon、NoDelay BIDS 与 Uniqueness Point BIDS 的
+  `/cwork` source 和 `/work/.../JIA-84-backup/data` target。
+- `run_storage_guard.sbatch`：默认 dry-run；只有显式 `EXECUTE=1` 才复制 missing paths，
+  随后 audit。wrapper 不安装 recurring schedule。
+
+### Safety boundary
+
+- 没有 delete、mirror 或 overwrite 路径；existing mismatch 只报 conflict。
+- 没有实现或启用 metadata refresh/touch。新复制文件使用 copy-time metadata，原 metadata
+  由 manifest 保存；任何后续 refresh 需要单独确认 DCC policy 并另行实现、review。
+- `/work` 仍是 purgeable scratch，因此这里只称 secondary copy，不声明为 archival backup。
 
 ## 2026-08-18 — name components by which block their energy is in (`feat/block-profile-naming`)
 

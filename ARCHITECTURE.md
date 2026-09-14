@@ -94,6 +94,12 @@ src/lexical_pipeline/
 
   data/                             Packaged atlas resources
     FreeSurferColorLUT.txt, a2009s.csv
+
+ops/storage_guard/                  JIA-84 operational storage guard (stdlib only; outside kernel)
+  __main__.py                       argparse CLI: backup / audit / restore
+  core.py                           manifest, missing-only copy, verification, recovery primitives
+  storage_guard.toml                three explicit /cwork -> /work root mappings
+  run_storage_guard.sbatch          dry-run-first one-shot Slurm wrapper; no schedule installation
 ```
 
 ---
@@ -853,6 +859,24 @@ by `parcellation.py` / `decoding.parc_utils`.
 
 ---
 
+## `ops/storage_guard` — JIA-84 storage incident tooling
+
+This top-level package is operational tooling, not part of the scientific
+`lexical_pipeline` import surface.  It uses only the Python standard library so
+inventory and recovery remain available when dataset conda environments are
+unavailable.  Its safety boundary is missing-only and never-delete: existing
+destination paths are not rewritten, mismatches fail closed, and new files are
+checksummed in staging before atomic publication.
+
+Each completed run writes an immutable JSONL source-truth manifest under the
+configured `/work` catalog.  Original mode and nanosecond timestamps live in
+that manifest independently of the backup copy and drive later metadata
+restoration.  The Slurm wrapper is dry-run-first and one-shot; it does not install
+a schedule or invoke a metadata-refresh/touch operation.  See
+`ops/storage_guard/README.md` for the complete contract and configuration schema.
+
+---
+
 ## Pipeline flow (how it composes)
 
 ```
@@ -889,3 +913,22 @@ stim.* / lexicon.{arpabet_features,token_sets}  [branch]  ── confound audit 
 dirs) flows in through `dataset.toml` → `config.DatasetConfig` in the driver, and
 is handed to kernel functions as explicit arguments. No dataset constant lives in
 the kernel.
+
+
+## JIA-84 recurring versioned snapshots
+
+`ops/storage_guard/monthly.py` is a second, independent orchestration layer over
+`core` inventory/copy/hash/manifest primitives. It leaves the incident CLI's
+missing-only policy intact. `monthly.json` supplies three source roots, a scratch
+snapshot destination and a persistent home catalog. Every run builds a new tree,
+hardlinking only reverified unchanged files; changed files get new inodes. Old
+snapshots remain intact on source deletion. Atomic directory publication plus
+per-root VERIFIED.json and aggregate SUCCESS.json define completion, not Slurm
+COMPLETED alone. Original source metadata is separate from payload timestamps.
+
+`run_monthly.sh` runs a checksummed frozen release with stock Python 3.11+.
+`monthly.scrontab.in` requests native controller scheduling at 00:00 on day 9;
+resources are 2 CPUs / 8 GB / 72 h on common. Monthly runtime uses flock and
+preserves nonzero exits; invocation logs are unique even when scrontab reuses its
+job ID. No scientific package installation, driver dependency or H5 format change
+is needed. See `ops/storage_guard/MONTHLY.md` for limits, deployment and restore.
