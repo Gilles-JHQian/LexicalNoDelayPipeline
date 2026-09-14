@@ -1,4 +1,3 @@
-import subprocess
 import unittest
 import tempfile
 from pathlib import Path
@@ -56,32 +55,5 @@ class PreparationTests(unittest.TestCase):
             p=Path(d)/'x.h5'
             atomic_h5(p,lambda f:f.create_dataset('accuracy',data=np.ones((5,2))))
             with self.assertRaises(FileExistsError): atomic_h5(p,lambda f:None)
-
-    def test_decoder_regression(self):
-        # Load the committed pre-feature decoder in isolation; the exact tiny
-        # comparison protects the shared accuracy/null numerical path.
-        from lexical_pipeline.decoding import decoder as current
-        from sklearn.pipeline import make_pipeline
-        from sklearn.preprocessing import StandardScaler, FunctionTransformer
-        from sklearn.decomposition import PCA
-        from sklearn.svm import LinearSVC
-        from sklearn.model_selection import StratifiedKFold
-        repo=Path(__file__).resolve().parents[1]
-        old_code=subprocess.check_output(['git','-C',str(repo),'show','4e7c7b0:src/lexical_pipeline/decoding/decoder.py'],text=True)
-        ns={'__name__':'legacy_decoder_regression'};exec(compile(old_code,'<legacy>','exec'),ns)
-        x=np.random.RandomState(3).normal(size=(30,4,8));x[0,0,:]=np.nan
-        y=np.tile(np.arange(5),6)
-        clf=make_pipeline(FunctionTransformer(lambda a:a.reshape(len(a),-1)),StandardScaler(),PCA(.6),LinearSVC(class_weight='balanced',random_state=42,max_iter=10000))
-        cv=StratifiedKFold(5,shuffle=True,random_state=42)
-        opts=dict(n_permutations=3,n_jobs=1,use_pattern=False)
-        expected=ns['decode_windowed_permutation'](x,y,cv,clf,[0,2],4,**opts)
-        actual=current.decode_windowed_permutation(x,y,cv,clf,[0,2],4,**opts)
-        for key in ['accuracies','acc_mask','acc_p_corrected']:
-            np.testing.assert_equal(expected[key],actual[key])
-        rng=np.random.RandomState(42)
-        from sklearn.metrics import get_scorer
-        null=np.array([[ns['_cv_one_window'](x[...,s:s+4],yp,cv,clf,get_scorer('accuracy'),False)[0].mean() for s in [0,2]] for yp in [rng.permutation(y) for _ in range(3)]])
-        np.testing.assert_equal(null,actual['perm_accuracy'])
-        self.assertEqual(actual['perm_nonconverged'].shape,(3,2))
 
 if __name__=='__main__': unittest.main()

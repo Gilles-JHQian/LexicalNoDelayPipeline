@@ -7,6 +7,9 @@ All notable changes to the `lexical_pipeline` kernel. Newest first.
 Replace the temporary JIA-80-only agent note with the persistent kernel role and
 cross-repository integration contract. Workspace-wide branch, worktree, non-FF
 merge and Linear tracking rules now live in the parent and global AGENTS files.
+During integration, retire JIA-80's pre-JIA-112 exact decoder regression because
+JIA-112 intentionally changed imputation and pattern semantics; the current D1
+suite remains the decoder regression authority.
 
 ## 2026-09-13 — Permutation-only convergence tolerance (JIA-132)
 
