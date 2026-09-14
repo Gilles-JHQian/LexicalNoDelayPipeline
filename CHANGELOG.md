@@ -2,6 +2,12 @@
 
 All notable changes to the `lexical_pipeline` kernel. Newest first.
 
+## 2026-09-14 — repository protocol cleanup (JIA-136)
+
+Replace the temporary JIA-80-only agent note with the persistent kernel role and
+cross-repository integration contract. Workspace-wide branch, worktree, non-FF
+merge and Linear tracking rules now live in the parent and global AGENTS files.
+
 ## 2026-09-13 — Permutation-only convergence tolerance (JIA-132)
 
 Keep observed decoding fits strict: a `ConvergenceWarning` still aborts the
