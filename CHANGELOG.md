@@ -19,6 +19,15 @@ parameter changes.
 
 `parc_utils.decoding_channel_indices` 用真实 contact/pair 严格映射并保持顺序；`process_parc` 排除 WM/Unknown。driver 的 all-ROI 和 train guard 必须调用对应规则。行为筛选仍由 driver 决定，D1 不改变响应/NOISY_BSL 政策。
 
+## 2026-09-05 — fixed-network P1 preparation (`feat/nmf-component-decoding`, JIA-80)
+
+Add name-validated NMF argmax groups, identity-aligned pseudo-population assembly,
+joint phase/network QC, and exclusive atomic H5 publication. Windowed decoding
+records its empirical null with an exact pre-feature numerical regression test.
+The later JIA-112/JIA-132 API and convergence policy remain authoritative after
+integration. ND driver depends on this feature; UP production inputs and jobs
+are untouched.
+
 ## 2026-09-02 — split-sign NMF：把负半边留下来 (`feat/split-sign-nmf`)
 
 `nmf.py` 原本只有两种负值处理，两种都是有损或有偏的：`truncate_negatives`

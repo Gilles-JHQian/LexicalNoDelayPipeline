@@ -865,6 +865,7 @@ def decode_windowed_permutation(
     cluster_forming_p=0.10, cluster_alpha=0.05,
     acc_cluster_forming_p=0.05, acc_cluster_alpha=0.05, acc_tails=1,
     random_state=42,
+    return_diagnostics=False,
 ):
     """Unified permutation decoding over one or more sliding windows.
 
@@ -901,10 +902,15 @@ def decode_windowed_permutation(
         1-D (time) cluster thresholds for accuracy (only when > 1 window).
     random_state : int
         Seed for the shuffled labels.
+    return_diagnostics : bool
+        Also return observed iteration-limit masks and per-permutation counts.
+        False preserves the existing model-fitting behavior and return keys;
+        ``null_accuracy`` is always added without changing the calculation.
 
     Returns
     -------
     dict with keys:
+        null_accuracy : (n_permutations, n_windows) full empirical accuracy null
         accuracies    : (n_folds, n_windows) observed per-fold accuracy
         acc_p_value   : float, global permutation p-value on the mean accuracy
                         (the natural whole-window statistic; well-defined for any
@@ -930,7 +936,8 @@ def decode_windowed_permutation(
     # ---- observed pass (per-fold accuracy + pattern), parallel over windows ----
     obs = Parallel(n_jobs=n_jobs)(
         delayed(_cv_one_window)(
-            X[..., s:s + window_samples], y, cv, decoder, scorer, use_pattern
+            X[..., s:s + window_samples], y, cv, decoder, scorer, use_pattern,
+            return_diagnostics,
         )
         for s in win_starts
     )
