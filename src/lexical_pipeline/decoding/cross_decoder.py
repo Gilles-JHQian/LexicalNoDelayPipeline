@@ -29,7 +29,7 @@ import os
 import h5py
 from mne_bids import BIDSPath
 
-from .decoder import sample_fold, classwise_feature_mixup, permutation_cluster_1d
+from .decoder import sample_fold, permutation_cluster_1d
 from .patterns import fit_checked
 
 logging.basicConfig(
@@ -376,12 +376,9 @@ def direct_cross_domain_permutation_scores(
             r = np.random.RandomState(seed)
             y1_train_perm = y1_train.copy()
             r.shuffle(y1_train_perm)
-            X1_train_perm = X1[tr].copy()
-            classwise_feature_mixup(X1_train_perm, y1_train_perm)
             est_p = clone(dec.estimator)
             fit_checked(
-                est_p, X1_train_perm, y1_train_perm,
-                allow_nonconvergence=True,
+                est_p, X1_train, y1_train_perm, allow_nonconvergence=True,
             )
             return (
                 scorer(est_p, X2_test, y2_test),
@@ -529,40 +526,31 @@ def direct_cross_domain_resolved_permutation_scores(
             
             fit_checked(dec.estimator, x1_train_s, y1_train)
             observed_score = scorer(dec.estimator, x2_test_s, y2_test)
-            obs_scores[t_idx, fold_idx] = observed_score
 
-        def one_perm(seed):
-            r = np.random.RandomState(seed)
-            y1_train_perm = y1_train.copy()
-            r.shuffle(y1_train_perm)
-            X1_train_perm = X1[tr].copy()
-            classwise_feature_mixup(X1_train_perm, y1_train_perm)
-            scores = np.empty(len(time_points))
-            nonconverged = np.zeros(len(time_points), dtype=bool)
-            for t_idx, time_end in enumerate(time_points):
-                end_sample = int((time_end - tmin) * fs) + 1
-                start_sample = end_sample - window_samples
-                if start_sample < 0 or end_sample > X1_train_perm.shape[-1]:
-                    scores[t_idx] = np.nan
-                    continue
+            def one_perm(seed):
+                r = np.random.RandomState(seed)
+                y1_train_perm = y1_train.copy()
+                r.shuffle(y1_train_perm)
                 est_p = clone(dec.estimator)
                 fit_checked(
-                    est_p, X1_train_perm[..., start_sample:end_sample],
-                    y1_train_perm, allow_nonconvergence=True,
+                    est_p, x1_train_s, y1_train_perm,
+                    allow_nonconvergence=True,
                 )
-                scores[t_idx] = scorer(
-                    est_p, X2_test[..., start_sample:end_sample], y2_test,
+                return (
+                    scorer(est_p, x2_test_s, y2_test),
+                    bool(getattr(est_p, "lexical_pipeline_nonconverged_", False)),
                 )
-                nonconverged[t_idx] = est_p.lexical_pipeline_nonconverged_
-            return scores, nonconverged
 
-        perm_result = Parallel(n_jobs=n_jobs, batch_size=40)(
-            delayed(one_perm)(s) for s in seeds_fold
-        )
-        perm_scores[:, :, fold_idx] = np.stack([r[0] for r in perm_result], axis=1)
-        perm_nonconverged[:, :, fold_idx] = np.stack(
-            [r[1] for r in perm_result], axis=1,
-        )
+            perm_result = Parallel(n_jobs=n_jobs, batch_size=40)(
+                delayed(one_perm)(s) for s in seeds_fold
+            )
+            perm_score = np.asarray([result[0] for result in perm_result])
+            perm_nonconverged[t_idx, :, fold_idx] = [
+                result[1] for result in perm_result
+            ]
+
+            obs_scores[t_idx, fold_idx] = observed_score
+            perm_scores[t_idx, :, fold_idx] = perm_score
             
     observed_t = obs_scores.mean(axis=1)     # (T,)
     perm_t = perm_scores.mean(axis=2)        # (T, n_perm)
@@ -708,7 +696,7 @@ def direct_cross_domain_generalized_permutation_scores(
         rng_fold = np.random.RandomState(random_state + fold_idx)
         seeds_fold = rng_fold.randint(0, 2**31 - 1, size=n_permutations)
 
-        # Fit the observed model once per train time.
+        # time generalized decoding - batch permutation fits per train_time
         for train_t_idx, train_time_end in enumerate(train_time_points):
             
             end_train = int(round((train_time_end - train_tmin) * fs))
@@ -723,6 +711,30 @@ def direct_cross_domain_generalized_permutation_scores(
             # Fit observed estimator once for this train_time
             fit_checked(dec.estimator, x1_train_s, y1_train)
 
+            # Pre-fit all permutation estimators for this train_time (batch optimization)
+            def fit_one_perm(seed):
+                r = np.random.RandomState(seed)
+                y1_train_perm = y1_train.copy()
+                r.shuffle(y1_train_perm)
+                est_p = clone(dec.estimator)
+                fit_checked(
+                    est_p, x1_train_s, y1_train_perm,
+                    allow_nonconvergence=True,
+                )
+                return (
+                    est_p,
+                    bool(getattr(est_p, "lexical_pipeline_nonconverged_", False)),
+                )
+
+            perm_result = Parallel(n_jobs=n_jobs, batch_size=40)(
+                delayed(fit_one_perm)(s) for s in seeds_fold
+            )
+            perm_estimators = [result[0] for result in perm_result]
+            perm_nonconverged[train_t_idx, :, fold_idx] = [
+                result[1] for result in perm_result
+            ]
+
+            # Now evaluate on all test_times (only predict, no fit - much faster)
             for test_t_idx, test_time_end in enumerate(test_time_points):
                 
                 end_test = int(round((test_time_end - test_tmin) * fs))
@@ -730,6 +742,7 @@ def direct_cross_domain_generalized_permutation_scores(
 
                 if start_test < 0 or end_test > X2_test.shape[-1]:
                     obs_scores[train_t_idx, test_t_idx, fold_idx] = np.nan
+                    perm_scores[train_t_idx, test_t_idx, :, fold_idx] = np.nan
                     continue
             
                 x2_test_s = X2_test[..., start_test:end_test]
@@ -738,44 +751,9 @@ def direct_cross_domain_generalized_permutation_scores(
                 observed_score = scorer(dec.estimator, x2_test_s, y2_test)
                 obs_scores[train_t_idx, test_t_idx, fold_idx] = observed_score
 
-        # Impute each shuffled-label training fold once, then reuse that array
-        # across train windows without retaining an estimator bank in memory.
-        def one_perm(seed):
-            r = np.random.RandomState(seed)
-            y1_train_perm = y1_train.copy()
-            r.shuffle(y1_train_perm)
-            X1_train_perm = X1[tr].copy()
-            classwise_feature_mixup(X1_train_perm, y1_train_perm)
-            scores = np.full((len(train_time_points), len(test_time_points)), np.nan)
-            nonconverged = np.zeros(len(train_time_points), dtype=bool)
-            for train_t_idx, train_time_end in enumerate(train_time_points):
-                end_train = int(round((train_time_end - train_tmin) * fs))
-                start_train = end_train - window_samples
-                if start_train < 0 or end_train > X1_train_perm.shape[-1]:
-                    continue
-                est_p = clone(dec.estimator)
-                fit_checked(
-                    est_p, X1_train_perm[..., start_train:end_train],
-                    y1_train_perm, allow_nonconvergence=True,
-                )
-                nonconverged[train_t_idx] = est_p.lexical_pipeline_nonconverged_
-                for test_t_idx, test_time_end in enumerate(test_time_points):
-                    end_test = int(round((test_time_end - test_tmin) * fs))
-                    start_test = end_test - window_samples
-                    if start_test < 0 or end_test > X2_test.shape[-1]:
-                        continue
-                    scores[train_t_idx, test_t_idx] = scorer(
-                        est_p, X2_test[..., start_test:end_test], y2_test,
-                    )
-            return scores, nonconverged
-
-        perm_result = Parallel(n_jobs=n_jobs, batch_size=40)(
-            delayed(one_perm)(s) for s in seeds_fold
-        )
-        perm_scores[:, :, :, fold_idx] = np.stack([r[0] for r in perm_result], axis=2)
-        perm_nonconverged[:, :, fold_idx] = np.stack(
-            [r[1] for r in perm_result], axis=1,
-        )
+                # Permutation scores (only scoring, estimators already fitted)
+                perm_score = np.array([scorer(est_p, x2_test_s, y2_test) for est_p in perm_estimators])
+                perm_scores[train_t_idx, test_t_idx, :, fold_idx] = perm_score
             
     observed_mean = obs_scores.mean(axis=-1)        # (Ttr, Tte)
     perm_mean = perm_scores.mean(axis=-1)           # (Ttr, Tte, n_perm)
