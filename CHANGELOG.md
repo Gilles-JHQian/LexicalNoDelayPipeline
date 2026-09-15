@@ -2,6 +2,20 @@
 
 All notable changes to the `lexical_pipeline` kernel. Newest first.
 
+## 2026-09-15 — Shared multi-target generalization (JIA-144)
+
+Branch `feat/generalized-multi-test` adds `decoding.generalization`: fit each
+full-source CV fold/train window once for observed and permutation models,
+score multiple independently stratified target subsets, and retain diagonal
+source-heldout CV. Unequal target trial counts no longer truncate training.
+Stable task/fold seeds, replay indices, per-class counts, target coverage,
+shared null convergence audit, fit counts and timings are returned without I/O.
+The old positional API stays unchanged. New drivers must use a distinct
+`independent-stratified-v1` output variant and preserve all null draws.
+Validation covers exact separate/joint/order/replay equality, diagonal parity
+including NaNs, fit counts, parallel null equality, small/rare classes, bounds,
+label/channel validation and leakage rejection; existing D1 tests also apply.
+
 ## 2026-09-15 — Revert class-wise mixup trial (JIA-112)
 
 User observation: restoring the original class-wise training mixup did not
