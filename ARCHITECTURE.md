@@ -596,9 +596,11 @@ lags).
 
 ### `decoder.py` and `patterns.py` — within-domain CV permutation decoding
 
-D1 (JIA-112): `sample_fold` imputes training NaNs with pooled label-blind
-feature mixup; test noise uses a fixed seed. Observed and null refits share the
-same procedure. Binary `score_pattern` computes Cov(X_train, decision_score)
+D1 (JIA-112) production outputs used pooled label-blind feature mixup. The
+current `sample_fold` restores the original training-fold class-wise mixup;
+test noise retains its fixed seed. Every permutation refit must redo training
+imputation from raw fold data using its shuffled labels, not reuse the
+true-label-imputed array. Binary `score_pattern` computes Cov(X_train, decision_score)
 / SD(decision_score), in input units, positive towards estimator.classes_[1].
 Affine inverse-transform means never enter a pattern. `fit_checked` raises on
 ConvergenceWarning; drivers must use a sufficient fixed max_iter.
