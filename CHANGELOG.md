@@ -2,6 +2,16 @@
 
 All notable changes to the `lexical_pipeline` kernel. Newest first.
 
+## 2026-09-15 — Restore class-wise training mixup (JIA-112)
+
+Restore the original within-training-fold, per-class feature mixup requested
+after D1 acceptance. Test NaN noise, pattern formula, CV settings and estimator
+iteration caps are unchanged. Fold-wise permutation entry points now rebuild
+raw training data and reimpute against each shuffled label vector, avoiding
+true-label imputation in the null; whole-label windowed permutations already
+refit through `sample_fold`. This changes the computational estimand and does
+not retroactively update the accepted D1 products, which used pooled mixup.
+
 ## 2026-09-14 — Cross-decoder permutation convergence audit (JIA-112)
 
 Extend the existing permutation-only convergence policy to direct whole-window,

@@ -1,4 +1,4 @@
-"""Cross-validated decoding with label-blind fold-local imputation.
+"""Cross-validated decoding with class-wise, fold-local imputation.
 
 Binary forward patterns use Cov(X, score)/SD(score); see patterns.py.
 The windowed entry point preserves shuffled accuracy/pattern draws and corrects
@@ -110,6 +110,15 @@ def feature_mixup(x_cls, alpha=1.0, rng=None):
         x_2d[sel_rows, sel_cols] = lam * v1 + (1.0 - lam) * v2
 
 
+def classwise_feature_mixup(X_train, y_train):
+    """Impute each training class separately, using only fold-local donors."""
+    for cls in np.unique(y_train):
+        idx = y_train == cls
+        x_cls = X_train[idx]
+        feature_mixup(x_cls, alpha=1.0, rng=42)
+        X_train[idx] = x_cls
+
+
 # reuse sample_fold from the existing decoder module
 def sample_fold(
     X,
@@ -117,13 +126,11 @@ def sample_fold(
     train_idx,
     test_idx,
 ):
-    """Split and impute without labels; donors stay inside the training fold."""
+    """Split and impute within each training class; never use held-out donors."""
     X_train, X_test = X[train_idx].copy(), X[test_idx].copy()
     y_train, y_test = y[train_idx].copy(), y[test_idx].copy()
 
-    # Label-blind donors from this training fold only. Missingness must not
-    # manufacture a class signature in either observed or shuffled fits.
-    feature_mixup(X_train, alpha=1.0, rng=42)
+    classwise_feature_mixup(X_train, y_train)
 
     # fill remaining test NaN with noise (seeded for run-to-run reproducibility)
     is_nan_test = np.isnan(X_test)
@@ -256,8 +263,13 @@ def decode_permutation_scores(
             r = np.random.RandomState(seed)
             y_train_perm = y_train.copy()
             r.shuffle(y_train_perm)
+            # The observed training array was imputed using the true labels.
+            # Rebuild it from raw fold data for each shuffled label vector.
+            X_train_perm = X[tr].copy()
+            classwise_feature_mixup(X_train_perm, y_train_perm)
             dec_p = clone(dec)
-            fit_checked(dec_p, X_train, y_train_perm)
+            fit_checked(dec_p, X_train_perm, y_train_perm,
+                        allow_nonconvergence=True)
             acc = scorer(dec_p, X_test, y_test)
             return acc
 
