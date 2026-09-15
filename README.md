@@ -48,6 +48,31 @@ repo's `REFACTOR_PROPOSAL.md` / `REFACTOR_MANIFEST.md` for the file-by-file plan
 Phase 1 (agnostic leaf modules): `decoding.decoder`, `decoding.cross_decoder`,
 `decoding.parc_utils`, `preprocess.save_bipolar_derivative`.
 
+## Multiple generalized-decoding targets (JIA-144)
+
+```python
+from lexical_pipeline.decoding.generalization import (
+    GeneralizationTarget,
+    direct_cross_domain_generalized_multi_target_scores,
+)
+
+result = direct_cross_domain_generalized_multi_target_scores(
+    X_repeat, y_repeat,
+    {"Repeat": GeneralizationTarget(X_repeat, y_repeat, "source-heldout"),
+     "Decision": GeneralizationTarget(X_decision, y_decision)},
+    cv, cross_decoder, source_id="Repeat", fs=fs,
+    window=.2, step=.05, n_permutations=200, n_jobs=1,
+)
+```
+
+Inputs are trial × channel × time, already cropped with identical channel order
+and class meanings. Cross-task targets may have different trial/time counts;
+they must represent independent trials. Targets are sampled to the source
+held-out fold size, capped by availability, with their own class proportions.
+Keep source/task IDs stable for replay. Save per-target results and all shared
+sampling/null metadata in a new variant; scores can differ from historical
+positional/truncated runs. See `ARCHITECTURE.md` for shapes and inference scope.
+
 ## Decoding D1 validation (JIA-112)
 
 Pin `PYTHONPATH` to this checkout's `src` when testing a feature worktree; do not

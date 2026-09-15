@@ -653,6 +653,39 @@ perception vs production of one electrode group) — **no CCA alignment**.
     (Sassenhagen & Draschkow 2019). Permutation estimators are pre-fit once per
     train-time and reused across test-times for speed.
 
+### `generalization.py` — shared multi-target temporal generalization (JIA-144)
+
+`direct_cross_domain_generalized_multi_target_scores(X1, y1, targets, cv,
+cross_decoder, ...)` accepts a mapping of stable task names to
+`GeneralizationTarget(X, y, sampling, duration, test_indices)`. Source folds use
+the complete source population. Each source fold/train window fits one observed
+model and one model per permutation, reused for every target/test window. Only
+the current window's null models are retained. The positional single-target API
+above remains available unchanged for historical replay.
+
+`independent` targets assert disjoint real trials and use their own label
+proportions: largest-remainder class quotas, seeded tie breaks, no replacement
+within a fold, requested size = source held-out size, capped at target size.
+Rare classes may receive zero samples; folds may reuse target trials. Seeds
+derive from SHA256(base seed, source ID, target ID, fold); order or addition of
+targets cannot change existing fits/draws. Sampling is fixed across windows and
+observed/null scores. `source-heldout` requires identical ordered source data
+and uses the actual source held-out indices. Optional per-fold replay indices
+must have the capped size (and match source held-out indices for the diagonal).
+Callers must validate channel identity/order, label meanings, and independent
+trial provenance: matching dimensions/codes alone cannot establish these.
+
+Returns per-target `scores (Ttr,Tte,F)`, `baseline (Ttr,Tte,P,F)`, `p_values
+(Ttr,Tte)`, sampled indices/seeds, requested/actual/class counts and inclusion
+counts. Shared fields include source splits, permutation seeds, train times,
+`perm_nonconverged (Ttr,P,F)`, fit counts and timings. Drivers own all I/O and
+absolute time origins; arrays must be cropped and all requested windows valid.
+Pooled label-blind training imputation, fixed test noise, source permutation
+seeds and observed/null convergence policy are unchanged. Per-target empirical
+2D max-cluster-mass inference preserves null draws; it does not correct across
+targets. Independent sampling is versioned `independent-stratified-v1` and must
+be stored as a distinct result variant, never overwrite legacy H5s.
+
 ### `parc_utils.py` — decoding ROI construction
 Collapses a2009s `gross_label` rows into decoding ROIs.
 - **`process_parc(parc, y_threshold, scheme)`** — `scheme='fine'` (default:
