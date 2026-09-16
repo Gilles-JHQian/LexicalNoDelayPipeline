@@ -15,7 +15,7 @@ from joblib import Parallel, delayed
 from sklearn.base import clone
 from sklearn.metrics import get_scorer
 
-from .decoder import sample_fold
+from .decoder import sample_fold, classwise_feature_mixup
 from .patterns import fit_checked
 
 
@@ -249,7 +249,7 @@ def direct_cross_domain_generalized_multi_target_scores(
     scorer = get_scorer(scoring)
     for fold, (tr, te) in enumerate(splits):
         tick = perf_counter()
-        # Keep the existing training-only, label-blind imputation exactly.
+        # Observed training data use true-label, fold-local class donors.
         source_train, _, source_y, _ = sample_fold(X1, y1, tr, te)
         timings["source_preparation"] += perf_counter() - tick
         tick = perf_counter()
@@ -265,21 +265,12 @@ def direct_cross_domain_generalized_multi_target_scores(
         seeds = np.random.RandomState(random_state + fold).randint(0, 2**31 - 1, n_permutations)
         permutation_seeds[fold] = seeds
         estimator = clone(cross_decoder.estimator)
+
+        # Observed fits and scores.
         for ti, end in enumerate(train_ends):
             train = source_train[..., end - width:end]
             tick = perf_counter()
             fit_checked(estimator, train, source_y)
-
-            def fit_permutation(seed):
-                shuffled = source_y.copy()
-                np.random.RandomState(seed).shuffle(shuffled)
-                fitted = clone(estimator)
-                fit_checked(fitted, train, shuffled, allow_nonconvergence=True)
-                return fitted, bool(getattr(fitted, "lexical_pipeline_nonconverged_", False))
-
-            fitted_null = Parallel(n_jobs=n_jobs, batch_size=40)(
-                delayed(fit_permutation)(seed) for seed in seeds)
-            nonconverged[ti, :, fold] = [flag for _, flag in fitted_null]
             timings["fit"] += perf_counter() - tick
             tick = perf_counter()
             for name, (test, test_y) in prepared.items():
@@ -287,10 +278,46 @@ def direct_cross_domain_generalized_multi_target_scores(
                 for tj, test_end in enumerate(grids[name]):
                     x = test[..., test_end - width:test_end]
                     out["scores"][ti, tj, fold] = scorer(estimator, x, test_y)
-                    out["baseline"][ti, tj, :, fold] = [
-                        scorer(est, x, test_y) for est, _ in fitted_null]
             timings["score"] += perf_counter() - tick
-            del fitted_null
+
+        # Class-wise imputation depends on labels. Each null draw therefore
+        # rebuilds the raw training fold using its shuffled labels, once per
+        # permutation, before fitting all train windows and scoring all targets.
+        def fit_permutation(seed):
+            shuffled = source_y.copy()
+            np.random.RandomState(seed).shuffle(shuffled)
+            shuffled_train = X1[tr].copy()
+            classwise_feature_mixup(shuffled_train, shuffled)
+            flags = np.zeros(len(train_ends), dtype=bool)
+            scores = {
+                name: np.full((len(train_ends), len(grids[name])), np.nan)
+                for name in prepared
+            }
+            for ti, end in enumerate(train_ends):
+                fitted = clone(cross_decoder.estimator)
+                fit_checked(
+                    fitted, shuffled_train[..., end - width:end], shuffled,
+                    allow_nonconvergence=True,
+                )
+                flags[ti] = bool(
+                    getattr(fitted, "lexical_pipeline_nonconverged_", False)
+                )
+                for name, (test, test_y) in prepared.items():
+                    for tj, test_end in enumerate(grids[name]):
+                        x = test[..., test_end - width:test_end]
+                        scores[name][ti, tj] = scorer(fitted, x, test_y)
+            return scores, flags
+
+        tick = perf_counter()
+        fitted_null = Parallel(n_jobs=n_jobs, batch_size=40)(
+            delayed(fit_permutation)(seed) for seed in seeds
+        )
+        timings["fit"] += perf_counter() - tick
+        for permutation, (scores, flags) in enumerate(fitted_null):
+            nonconverged[:, permutation, fold] = flags
+            for name, values in scores.items():
+                results[name]["baseline"][:, :, permutation, fold] = values
+        del fitted_null
     tick = perf_counter()
     for out in results.values():
         out["p_values"] = generalization_cluster_pvalues(

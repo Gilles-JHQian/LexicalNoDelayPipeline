@@ -2,6 +2,18 @@
 
 All notable changes to the `lexical_pipeline` kernel. Newest first.
 
+## 2026-09-16 — Final restoration of class-wise mixup (JIA-112)
+
+Correct the interpretation of the 2026-09-15 review decision: the requested
+final state is the historical class-wise, fold-local training mixup, not the
+temporary pooled D1 implementation. Observed fits impute from true-label class
+donors; every label-permutation draw rebuilds the raw training fold and imputes
+from that draw's shuffled classes before fitting. Apply the same rule to within,
+legacy cross and shared multi-target generalization paths while retaining fixed
+test noise, `Cov(X, score)/SD(score)` patterns, convergence auditing and all
+estimator/inference parameters. The three pooled acceptance products are
+superseded and must not be treated as the requested final acceptance.
+
 ## 2026-09-15 — Shared multi-target generalization (JIA-144)
 
 Branch `feat/generalized-multi-test` adds `decoding.generalization`: fit each
