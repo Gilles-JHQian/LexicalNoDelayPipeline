@@ -599,11 +599,12 @@ lags).
 D1 (JIA-112, final policy clarified 2026-09-16): `sample_fold` imputes training
 NaNs within each class using fold-local donors; test noise uses a fixed seed.
 Every label-permutation draw rebuilds the raw training fold and imputes using
-that draw's shuffled classes before fitting. Binary `score_pattern` computes
-Cov(X_train, decision_score)
-/ SD(decision_score), in input units, positive towards estimator.classes_[1].
-Affine inverse-transform means never enter a pattern. `fit_checked` raises on
-ConvergenceWarning; drivers must use a sufficient fixed max_iter.
+that draw's shuffled classes before fitting. Production patterns use the
+original MNE `LinearModel.patterns_` and
+`get_coef(..., inverse_transform=True)` contract. The score-normalized
+covariance helper is retained only for archived diagnostics. `fit_checked`
+raises on observed ConvergenceWarning; permutation-only warning tolerance is
+handled by the permutation entry points without increasing `max_iter`.
 
 `decode_windowed_permutation` returns observed accuracy/pattern arrays, masks
 and corrected p-values, plus `perm_accuracy` and `perm_pattern`. Drivers must
@@ -616,8 +617,9 @@ fold sign-flipping is rejected because training folds overlap.
 `parc_utils.decoding_channel_indices` validates exact names against a pinned
 parcellation, excludes only Unknown/WM/Left- or Right-Cerebral-White-Matter,
 and preserves input order. `process_parc` removes those rows before ROI
-collapsing. Drivers must intersect the allowed names even for ROI=all and
-filter legacy prepared inputs before training. Trial policies are unchanged.
+collapsing. Dataset drivers decide whether to apply that guard; compatibility
+defaults may keep the historical all-channel behavior, while D1-specific runs
+opt in explicitly. Trial policies are unchanged.
 
 ### `cross_decoder.py` — direct cross-domain decoding
 For source/target domains that **share the same electrode channels** (e.g.

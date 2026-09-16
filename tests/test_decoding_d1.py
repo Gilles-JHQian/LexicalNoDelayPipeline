@@ -3,7 +3,7 @@ import warnings
 from unittest.mock import patch
 import numpy as np
 import pandas as pd
-from mne.decoding import Vectorizer, LinearModel
+from mne.decoding import Vectorizer, LinearModel, get_coef
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
 from sklearn.decomposition import PCA
@@ -12,9 +12,9 @@ from sklearn.exceptions import ConvergenceWarning
 from sklearn.model_selection import StratifiedKFold
 from lexical_pipeline.decoding.decoder import (
     sample_fold, classwise_feature_mixup, decode_permutation_scores,
-    decode_windowed_permutation,
+    decode_windowed_permutation, decode_cv,
 )
-from lexical_pipeline.decoding.patterns import fit_checked, score_pattern, signed_clusters, pattern_cluster_family
+from lexical_pipeline.decoding.patterns import fit_checked, signed_clusters, pattern_cluster_family
 from lexical_pipeline.decoding.parc_utils import decoding_channel_indices
 from lexical_pipeline.decoding.cross_decoder import (
     DirectCrossDecoder,
@@ -43,25 +43,21 @@ class D1Tests(unittest.TestCase):
         X[te] = -1e6
         np.testing.assert_array_equal(a[0], sample_fold(X, y, tr, te)[0])
 
-    def test_pattern_matches_direct_covariance_and_offset_invariance(self):
-        self.model.fit(self.X, self.y)
-        pat = score_pattern(self.model, self.X)
-        score = self.model.decision_function(self.X)
-        expected = np.cov(self.X.reshape(80, -1).T, score)[:-1, -1] / score.std(ddof=1)
-        np.testing.assert_allclose(pat.ravel(), expected)
-        shifted = self.X + 1234
-        self.model.fit(shifted, self.y)
-        np.testing.assert_allclose(score_pattern(self.model, shifted), pat, atol=1e-9)
-        self.assertGreater(pat[0].mean(), .5)
-
-    def test_score_scale_invariance(self):
-        self.model.fit(self.X, self.y)
-        model = self.model
-        class Scaled:
-            classes_ = model.classes_
-            def decision_function(self, X):
-                return 57 * model.decision_function(X) + 123
-        np.testing.assert_allclose(score_pattern(Scaled(), self.X), score_pattern(model, self.X))
+    def test_pattern_matches_original_mne_inverse_transform(self):
+        cv = StratifiedKFold(2, shuffle=True, random_state=42)
+        _, observed = decode_cv(self.X, self.y, cv, self.model, use_pattern=True)
+        expected = []
+        for train, test in cv.split(self.X, self.y):
+            model = make_pipeline(
+                Vectorizer(), StandardScaler(), PCA(.6),
+                LinearModel(LinearSVC(C=1, max_iter=10000, random_state=42)),
+            )
+            X_train, _, y_train, _ = sample_fold(
+                self.X, self.y, train, test,
+            )
+            model.fit(X_train, y_train)
+            expected.append(get_coef(model, "patterns_", inverse_transform=True))
+        np.testing.assert_allclose(observed, np.stack(expected))
 
     def test_opposite_signs_channels_and_windows_do_not_merge(self):
         clusters = signed_clusters(np.array([[3., -4., 0], [3., 0, 0]]), 2)

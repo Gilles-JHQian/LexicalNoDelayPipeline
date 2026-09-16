@@ -2,6 +2,17 @@
 
 All notable changes to the `lexical_pipeline` kernel. Newest first.
 
+## 2026-09-16 — Restore original MNE patterns (JIA-112)
+
+Restore production pattern extraction to the pre-JIA-112 MNE contract:
+`get_coef(..., "patterns_", inverse_transform=True)`. The temporary
+score-normalized covariance implementation remains only as an archived
+diagnostic helper. Keep the final class-wise, fold-local training mixup;
+permutation draws still rebuild the raw fold and impute within shuffled
+classes. Also keep the unchanged `max_iter` and the policy that observed
+nonconvergence is fatal while permutation nonconvergence is retained and
+audited.
+
 ## 2026-09-16 — Final restoration of class-wise mixup (JIA-112)
 
 Correct the interpretation of the 2026-09-15 review decision: the requested

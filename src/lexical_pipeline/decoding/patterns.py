@@ -1,8 +1,8 @@
-"""Binary forward patterns and signed, family-wise permutation inference.
+"""Convergence guards and signed, family-wise permutation inference.
 
-The estimand is Cov(X, decision_score) / SD(decision_score), in input units
-per one SD of the binary score (positive towards estimator.classes_[1]).
-It excludes affine inverse-transform offsets and arbitrary SVM score scale.
+The production decoder extracts the original MNE ``LinearModel.patterns_``
+with ``inverse_transform=True``. ``score_pattern`` remains available only as a
+diagnostic helper for archived score-normalized-pattern comparisons.
 """
 import warnings
 
