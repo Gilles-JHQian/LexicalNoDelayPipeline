@@ -1,6 +1,7 @@
 """Cross-validated decoding with class-wise, fold-local imputation.
 
-Binary forward patterns use Cov(X, score)/SD(score); see patterns.py.
+Forward patterns use MNE LinearModel ``patterns_`` inverse-transformed through
+the fitted preprocessing pipeline, matching the original decoding contract.
 The windowed entry point preserves shuffled accuracy/pattern draws and corrects
 signed clusters over every window/channel in one family. Overlapping training
 folds are not independent observations for pattern significance.
@@ -12,7 +13,8 @@ import numpy as np
 from sklearn.metrics import get_scorer
 from sklearn.base import clone
 from joblib import Parallel, delayed
-from .patterns import fit_checked, score_pattern, pattern_cluster_family
+from mne.decoding import get_coef
+from .patterns import fit_checked, pattern_cluster_family
 from tqdm import tqdm
 import logging
 
@@ -163,7 +165,7 @@ def decode_permutation_scores(
     permutation accuracy scores, and a p-value.
 
     When ``use_pattern=True``, observed spatial patterns are extracted via
-    ``score_pattern(pipeline, X_train)`` for each CV
+    ``get_coef(pipeline, 'patterns_', inverse_transform=True)`` for each CV
     fold. This legacy entry point returns no pattern null. Use
     decode_windowed_permutation for valid permutation pattern inference.
 
@@ -252,7 +254,9 @@ def decode_permutation_scores(
         obs_scores.append(observed_score)
 
         if use_pattern:
-            observed_pattern = score_pattern(dec, X_train)
+            observed_pattern = get_coef(
+                dec, "patterns_", inverse_transform=True,
+            )
             pattern_obs_list.append(observed_pattern)
 
         # ---- permutations ----
@@ -349,7 +353,7 @@ def decode_cv(X, y, cv, decoder, scoring="accuracy", use_pattern=False):
         obs_scores.append(scorer(dec, X_test, y_test))
         if use_pattern:
             pattern_list.append(
-                score_pattern(dec, X_train)
+                get_coef(dec, "patterns_", inverse_transform=True)
             )
         del dec, X_train, X_test, y_train, y_test
         gc.collect()
@@ -650,7 +654,7 @@ def sign_flip_cluster_1d(fold_values, chance, p_thresh=0.05,
 # structure is matched between observed and permuted statistics.
 #
 # Implementation deliberately reuses the existing pipeline machinery
-# (``sample_fold`` feature-mixup NaN imputation, ``clone``, score-normalized covariance
+# (``sample_fold`` feature-mixup NaN imputation, ``clone``, MNE inverse-transform
 # extraction), so the observed patterns use the same estimand as those returned by
 # ``decode_cv(..., use_pattern=True)``.
 
@@ -673,7 +677,7 @@ def _cv_fold_patterns(X, y, cv, decoder):
         dec = clone(decoder)
         X_train, X_test, y_train, y_test = sample_fold(X, y, tr, te)
         fit_checked(dec, X_train, y_train)
-        patterns.append(score_pattern(dec, X_train))
+        patterns.append(get_coef(dec, "patterns_", inverse_transform=True))
         del dec, X_train, X_test, y_train, y_test
     return np.stack(patterns)
 
@@ -864,7 +868,7 @@ def _cv_one_window(Xw, y, cv, decoder, scorer, want_pattern,
         nonconverged += int(dec.lexical_pipeline_nonconverged_)
         accs.append(scorer(dec, X_test, y_test))
         if want_pattern:
-            pats.append(score_pattern(dec, X_train))
+            pats.append(get_coef(dec, "patterns_", inverse_transform=True))
         del dec, X_train, X_test, y_train, y_test
     return (np.asarray(accs), (np.stack(pats) if want_pattern else None),
             nonconverged)
@@ -892,7 +896,7 @@ def decode_windowed_permutation(
     y : ndarray, shape (n_epochs,)
     cv : cross-validation splitter
     decoder : sklearn pipeline
-        Must expose a binary decision_function when use_pattern is True.
+        Must wrap an MNE ``LinearModel`` when use_pattern is True.
     win_starts : sequence[int]
         Start sample index of each window.
     window_samples : int
