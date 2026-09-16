@@ -596,9 +596,11 @@ lags).
 
 ### `decoder.py` and `patterns.py` — within-domain CV permutation decoding
 
-D1 (JIA-112): `sample_fold` imputes training NaNs with pooled label-blind
-feature mixup; test noise uses a fixed seed. Observed and null refits share the
-same procedure. Binary `score_pattern` computes Cov(X_train, decision_score)
+D1 (JIA-112, final policy clarified 2026-09-16): `sample_fold` imputes training
+NaNs within each class using fold-local donors; test noise uses a fixed seed.
+Every label-permutation draw rebuilds the raw training fold and imputes using
+that draw's shuffled classes before fitting. Binary `score_pattern` computes
+Cov(X_train, decision_score)
 / SD(decision_score), in input units, positive towards estimator.classes_[1].
 Affine inverse-transform means never enter a pattern. `fit_checked` raises on
 ConvergenceWarning; drivers must use a sufficient fixed max_iter.
@@ -680,8 +682,9 @@ Returns per-target `scores (Ttr,Tte,F)`, `baseline (Ttr,Tte,P,F)`, `p_values
 counts. Shared fields include source splits, permutation seeds, train times,
 `perm_nonconverged (Ttr,P,F)`, fit counts and timings. Drivers own all I/O and
 absolute time origins; arrays must be cropped and all requested windows valid.
-Pooled label-blind training imputation, fixed test noise, source permutation
-seeds and observed/null convergence policy are unchanged. Per-target empirical
+Class-wise fold-local training imputation, permutation-local rebuilding from
+raw source folds, fixed test noise, source permutation seeds and observed/null
+convergence policy are shared with the legacy decoder. Per-target empirical
 2D max-cluster-mass inference preserves null draws; it does not correct across
 targets. Independent sampling is versioned `independent-stratified-v1` and must
 be stored as a distinct result variant, never overwrite legacy H5s.

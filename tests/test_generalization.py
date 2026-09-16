@@ -14,6 +14,7 @@ from sklearn.exceptions import ConvergenceWarning
 from lexical_pipeline.decoding.cross_decoder import (
     DirectCrossDecoder, direct_cross_domain_generalized_permutation_scores,
 )
+from lexical_pipeline.decoding.decoder import classwise_feature_mixup
 from lexical_pipeline.decoding.generalization import (
     GeneralizationTarget as Target,
     direct_cross_domain_generalized_multi_target_scores as decode,
@@ -101,6 +102,21 @@ class GeneralizationTests(unittest.TestCase):
         with patch("lexical_pipeline.decoding.generalization.fit_checked", side_effect=ConvergenceWarning):
             with self.assertRaises(ConvergenceWarning):
                 self.run_decode()
+
+    def test_each_null_reimputes_raw_fold_with_shuffled_classes(self):
+        raw_masks = []
+
+        def audited_mixup(train, labels):
+            raw_masks.append(np.isnan(train).any())
+            classwise_feature_mixup(train, labels)
+
+        with patch(
+            "lexical_pipeline.decoding.generalization.classwise_feature_mixup",
+            side_effect=audited_mixup,
+        ):
+            self.run_decode({"Decision": self.targets["Decision"]})
+        self.assertEqual(len(raw_masks), 9)  # folds × permutations
+        self.assertTrue(all(raw_masks))
 
     def test_parallel_null_replay(self):
         one = self.run_decode({"Decision": self.targets["Decision"]})
