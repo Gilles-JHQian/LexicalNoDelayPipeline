@@ -2,6 +2,17 @@
 
 All notable changes to the `lexical_pipeline` kernel. Newest first.
 
+## 2026-09-17 — Opt-in last-phone onset alignment (JIA-151)
+
+Branch `feat/lp-alignment`: add strict `load_last_phone_onsets` and generic
+`cut_landmark_aligned_epochs`; keep `cut_up_aligned_epochs` as a compatibility
+wrapper with unchanged rounding, padding and warn/drop behavior. New landmarks
+fail on invalid mappings, event mismatches and boundary drops. Optional measured
+WAV durations validate the audio bounds without coupling the kernel to a dataset.
+`save_epochs_and_bands(save_baseline=False)` requires existing shared baselines
+and never overwrites them. The default remains unchanged for existing drivers.
+No generated results or production reruns are included.
+
 ## 2026-09-16 — Restore original MNE patterns (JIA-112)
 
 Restore production pattern extraction to the pre-JIA-112 MNE contract:
