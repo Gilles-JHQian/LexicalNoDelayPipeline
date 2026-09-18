@@ -23,11 +23,59 @@ given, so the null is just a different dict.
 """
 import csv
 import logging
+from pathlib import Path
 
 import mne
 import numpy as np
 
 logger = logging.getLogger(__name__)
+
+
+def load_last_phone_onsets(stim_csv, ann_dir, *, wav_durations=None):
+    """Return one last-phone **start** per CSV token, or fail on invalid input.
+
+    Unlike the historical UP loader, this never silently skips tokens. All
+    intervals must be finite, nonnegative, ordered and nonoverlapping. Optional
+    ``wav_durations`` maps every token to its measured WAV duration in seconds;
+    when supplied, LP must also lie strictly inside the audio. The driver owns
+    audio discovery and the annotated-offset vs last-phone-end timing audit.
+    """
+    offsets = {}
+    with open(stim_csv, newline="") as stream:
+        reader = csv.DictReader(stream)
+        if "content" not in (reader.fieldnames or []):
+            raise ValueError(f"{stim_csv}: missing content column")
+        for row in reader:
+            token = row["content"].strip()
+            if not token or token in offsets or Path(token).name != token:
+                raise ValueError(f"Invalid or duplicate stimulus token: {token!r}")
+            path = Path(ann_dir) / f"{token}_phones.txt"
+            phones = []
+            previous_end = 0.0
+            with path.open() as annotation:
+                for line_number, line in enumerate(annotation, 1):
+                    if not line.strip():
+                        continue
+                    fields = line.split()
+                    if len(fields) != 3:
+                        raise ValueError(f"{path}:{line_number}: expected start end PHONE")
+                    start, end = map(float, fields[:2])
+                    if (not np.isfinite([start, end]).all()
+                            or start < previous_end or start >= end):
+                        raise ValueError(f"{path}:{line_number}: invalid/nonmonotonic interval")
+                    phones.append((start, end))
+                    previous_end = end
+            if not phones:
+                raise ValueError(f"{path}: empty phone annotation")
+            onset = phones[-1][0]
+            if wav_durations is not None:
+                duration = wav_durations.get(token, np.nan)
+                if not np.isfinite(duration) or not 0 <= onset < duration:
+                    raise ValueError(f"{token}: LP {onset} outside WAV duration {duration}")
+            offsets[token] = onset
+    if not offsets:
+        raise ValueError(f"{stim_csv}: no stimulus tokens")
+    return offsets
 
 
 def read_phone_timings(token, ann_dir):
@@ -231,12 +279,23 @@ def _token_from_description(desc):
 
 def cut_up_aligned_epochs(raw, events, event_id, condition, tmin, tmax,
                           up_offsets, logger=logger):
-    """Cut ``Auditory_stim`` epochs re-aligned to each trial's UP phoneme onset.
+    """Compatibility wrapper: retain UP rounding, padding and missing-token policy."""
+    return cut_landmark_aligned_epochs(
+        raw, events, event_id, condition, tmin, tmax, up_offsets,
+        logger=logger, landmark="UP", strict=False,
+    )
+
+
+def cut_landmark_aligned_epochs(raw, events, event_id, condition, tmin, tmax,
+                                offsets, logger=logger, *, landmark="landmark",
+                                strict=True):
+    """Cut ``Auditory_stim`` epochs at token-specific landmark offsets.
 
     Mirrors the Delay-phase event shifting in the epoching engine but shifts each
-    event by its token's UP offset (from ``up_offsets``) instead of the stimulus
-    duration. Trials whose token is missing from ``up_offsets`` are dropped with a
-    warning (expected: none).
+    event by its token's offset instead of the stimulus duration. The default
+    strict mode rejects missing/nonfinite offsets, event mismatches and boundary
+    drops (reporting source events), so a new alignment cannot silently change
+    the trial population. The UP wrapper retains historical warn/drop behavior.
 
     Parameters
     ----------
@@ -244,7 +303,7 @@ def cut_up_aligned_epochs(raw, events, event_id, condition, tmin, tmax,
     events, event_id : output of ``mne.events_from_annotations(raw)``
     condition : str   one of the raw condition tags ('Yes_No', 'Repeat', ':=:')
     tmin, tmax : float   epoch window (the ``+/-0.5`` padding matches Delay)
-    up_offsets : dict[str, float]   token -> offset seconds (see load_up_offsets)
+    offsets : dict[str, float]   token -> offset seconds
 
     Returns
     -------
@@ -254,7 +313,7 @@ def cut_up_aligned_epochs(raw, events, event_id, condition, tmin, tmax,
     """
     src_events = [e for e in event_id.keys() if f"Auditory_stim/{condition}" in e]
     if not src_events:
-        logger.warning(f"UP: no Auditory_stim events for condition={condition!r}. "
+        logger.warning(f"{landmark}: no Auditory_stim events for condition={condition!r}. "
                        "Skipping.")
         return None
 
@@ -269,8 +328,10 @@ def cut_up_aligned_epochs(raw, events, event_id, condition, tmin, tmax,
         key=lambda a: a["onset"],
     )
     if len(aud_events_arr) != len(aud_anns):
+        if strict:
+            raise ValueError(f"{landmark}: event/annotation count mismatch for {condition}")
         logger.warning(
-            f"UP: events ({len(aud_events_arr)}) and annotations "
+            f"{landmark}: events ({len(aud_events_arr)}) and annotations "
             f"({len(aud_anns)}) count mismatch for Auditory_stim/{condition}. "
             "Skipping."
         )
@@ -282,7 +343,9 @@ def cut_up_aligned_epochs(raw, events, event_id, condition, tmin, tmax,
     missing = []
     for i, ann in enumerate(aud_anns):
         token = _token_from_description(ann["description"])
-        off = up_offsets.get(token)
+        off = offsets.get(token)
+        if strict and (off is None or not np.isfinite(off) or off < 0):
+            raise ValueError(f"{landmark}: missing/invalid offset for token {token!r}")
         if off is None:
             keep[i] = False
             missing.append(token)
@@ -291,21 +354,22 @@ def cut_up_aligned_epochs(raw, events, event_id, condition, tmin, tmax,
 
     if missing:
         logger.warning(
-            f"UP: dropping {int((~keep).sum())} trials with no UP offset "
+            f"{landmark}: dropping {int((~keep).sum())} trials with no {landmark} offset "
             f"(tokens: {sorted(set(missing))})"
         )
     offset_events = offset_events[keep]
     if len(offset_events) == 0:
-        logger.warning(f"UP: no alignable trials for condition={condition!r}.")
+        logger.warning(f"{landmark}: no alignable trials for condition={condition!r}.")
         return None
-    offset_events = offset_events[offset_events[:, 0].argsort()]
+    order = offset_events[:, 0].argsort()
+    offset_events = offset_events[order]
 
     # Restrict event_id to codes actually present (avoids MNE zero-event error).
     present = set(offset_events[:, 2])
     code_to_name = {event_id[n]: n for n in src_events if n in event_id}
     offset_event_id = {code_to_name[c]: c for c in present if c in code_to_name}
 
-    return mne.Epochs(
+    epochs = mne.Epochs(
         raw,
         events=offset_events,
         event_id=offset_event_id,
@@ -314,3 +378,9 @@ def cut_up_aligned_epochs(raw, events, event_id, condition, tmin, tmax,
         preload=True,
         baseline=None,
     )
+    if strict and len(epochs) != len(offset_events):
+        source_events = aud_events_arr[keep][order]
+        dropped = [(source_events[i].tolist(), reason)
+                   for i, reason in enumerate(epochs.drop_log) if reason]
+        raise ValueError(f"{landmark}: epoch drops (source event, reason): {dropped}")
+    return epochs

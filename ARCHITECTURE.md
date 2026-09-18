@@ -313,7 +313,18 @@ this gives a **full frequency axis** per trial from the already-saved
 
 ## `lexicon` — landmarks + phonetics
 
-### `up_alignment.py` — UP/DP-aligned epoching
+### `up_alignment.py` — UP/DP and generic landmark epoching
+
+JIA-151 adds `load_last_phone_onsets(stim_csv, ann_dir, *, wav_durations=None)`:
+strict complete-token loading, ordered nonoverlapping intervals, optional measured
+audio bounds. It returns the last phone start. `cut_landmark_aligned_epochs`
+uses the existing `round(offset * sfreq)` sample shift and ±0.5 s padding, but
+fails on missing offsets, event-count mismatches or boundary drops and reports
+source events. `cut_up_aligned_epochs` delegates with `strict=False`, preserving
+historical UP behavior. `preprocess.epoching.save_epochs_and_bands` accepts
+`save_baseline=False` for opt-in phases sharing existing raw/power baselines;
+it checks their presence before saving task epochs and leaves them untouched.
+
 Stimuli are spoken words/nonwords with forced-alignment phoneme timing in
 `<annotations_dir>/<token>_phones.txt`. Each token has a **uniqueness point (UP,
 words) / deviation point (DP, nonwords)** — a 1-indexed phoneme position in the

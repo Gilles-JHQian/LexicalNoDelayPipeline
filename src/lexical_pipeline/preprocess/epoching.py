@@ -292,12 +292,14 @@ def save_epochs_and_bands(
     task_epochs, baseline_epoch, condition_, phase_,
     tmin, tmax, t_offset, fs,
     bids_layout, ref, subject, global_event_id,
-    output_task, bands,
+    output_task, bands, *, save_baseline=True,
 ):
     """Save raw, bandpass-filtered, and power epochs for one phase-condition pair.
 
     ``output_task`` is the BIDS ``task-`` tag written into the output filenames
     (the per-dataset derivative tag). ``bands`` is a ``{name: (low, high)}`` map.
+    ``save_baseline=False`` requires existing raw/power baselines and leaves
+    them untouched, for opt-in alignments sharing canonical baseline products.
     """
     outpath = BIDSPath(
         root=bids_layout.root + f'/derivatives/epoch({ref})',
@@ -308,14 +310,20 @@ def save_epochs_and_bands(
     )
     outpath.mkdir(exist_ok=True)
 
-    align_event_mapping(baseline_epoch, global_event_id)
-    baseline_epoch.save(
-        outpath.copy().update(
+    baseline_path = outpath.copy().update(
             suffix="raw", extension=".h5",
             description=condition_, processing="baseline", check=False
-        ),
-        overwrite=True
     )
+    if not save_baseline:
+        required = [baseline_path] + [outpath.copy().update(
+            datatype='epoch(band)(power)', suffix=band, extension='.h5',
+            description=condition_, processing='baseline') for band in bands]
+        for path in required:
+            if not path.fpath.exists():
+                raise FileNotFoundError(f"Existing shared baseline required: {path.fpath}")
+    align_event_mapping(baseline_epoch, global_event_id)
+    if save_baseline:
+        baseline_epoch.save(baseline_path, overwrite=True)
 
     align_event_mapping(task_epochs, global_event_id)
     # Re-align the time axis so t=0 sits at the offset position (event marker +
@@ -380,8 +388,9 @@ def save_epochs_and_bands(
             outpath.update(description=condition_, processing=phase_),
             overwrite=True
         )
-        band_baseline.save(
-            outpath.update(description=condition_, processing="baseline"),
-            overwrite=True
-        )
+        if save_baseline:
+            band_baseline.save(
+                outpath.update(description=condition_, processing="baseline"),
+                overwrite=True
+            )
         print(f"Saved {band} epochs to {outpath}")

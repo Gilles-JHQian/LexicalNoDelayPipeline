@@ -80,3 +80,23 @@ globally reinstall it. Run `python -m unittest discover -s tests -v` in the
 Lexical_NoDelay environment. Binary pattern inference requires permutation
 refits; preserve returned null draws and back up standard products before
 replacing them. See `ARCHITECTURE.md` for the revised pattern estimand/family.
+
+## Last-phone onset / generic alignment (JIA-151)
+
+```python
+from lexical_pipeline.lexicon.up_alignment import (
+    load_last_phone_onsets, cut_landmark_aligned_epochs,
+)
+offsets = load_last_phone_onsets(stim_csv, ann_dir, wav_durations=durations)
+epochs = cut_landmark_aligned_epochs(
+    raw, events, event_id, condition, -1., 1.5, offsets, landmark="LP",
+)
+```
+
+`durations` is an optional token-to-measured-WAV-duration map supplied by the
+driver. The loader requires complete, unique CSV tokens and valid ordered phone
+intervals; the last **start**, not last end, is LP. New alignment calls reject
+missing offsets or dropped epochs. To share existing raw/power baselines without
+rewriting them, pass `save_baseline=False` to `save_epochs_and_bands`.
+Test with `python -m unittest tests.test_landmark_alignment` under a pinned
+`PYTHONPATH=<kernel-worktree>/src`.
