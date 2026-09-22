@@ -100,3 +100,9 @@ missing offsets or dropped epochs. To share existing raw/power baselines without
 rewriting them, pass `save_baseline=False` to `save_epochs_and_bands`.
 Test with `python -m unittest tests.test_landmark_alignment` under a pinned
 `PYTHONPATH=<kernel-worktree>/src`.
+
+
+For bounded continuous rERP extraction, pass `n_jobs` to
+`rerp.io.load_continuous_hg`. To archive the exact group-test null, call
+`rerp.group.group_target_test(..., return_null=True)` and persist its
+`null_max` array alongside the results. Defaults preserve existing callers.

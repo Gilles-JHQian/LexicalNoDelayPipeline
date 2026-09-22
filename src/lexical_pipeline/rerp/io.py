@@ -52,6 +52,7 @@ def load_continuous_hg(
     fs=128,
     pre_gamma_fs=512,
     drop_trigger=True,
+    n_jobs=-1,
     **kwargs,
 ):
     """Load the continuous broadband derivative and return its HG envelope Raw.
@@ -80,6 +81,9 @@ def load_continuous_hg(
         ``2 * band[1]`` (>= 400 Hz for a 200 Hz upper edge).
     drop_trigger : bool
         Drop a ``Trigger`` channel if present.
+    n_jobs : int
+        Workers for resampling and gamma extraction; bound to allocated CPUs
+        in batch jobs. The historical default remains all available workers.
     **kwargs
         Forwarded to ``raw_from_layout`` (e.g. ``acquisition``/``run`` filters).
 
@@ -123,11 +127,11 @@ def load_continuous_hg(
         if raw._data.dtype != np.float64:
             raw._data = raw._data.astype(np.float64)
         if pre_gamma_fs is not None and raw.info["sfreq"] > pre_gamma_fs:
-            raw.resample(sfreq=pre_gamma_fs, n_jobs=-1)
-        raw = gamma.extract(raw, passband=band, copy=False, n_jobs=-1)
+            raw.resample(sfreq=pre_gamma_fs, n_jobs=n_jobs)
+        raw = gamma.extract(raw, passband=band, copy=False, n_jobs=n_jobs)
         if raw._data.dtype != np.float64:
             raw._data = raw._data.astype(np.float64)
-        raw.resample(sfreq=fs, n_jobs=-1)
+        raw.resample(sfreq=fs, n_jobs=n_jobs)
         return raw
 
     # Per-run HG extraction, then concatenate the envelopes. This bounds the
