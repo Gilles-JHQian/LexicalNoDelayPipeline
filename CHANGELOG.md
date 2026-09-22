@@ -2,6 +2,10 @@
 
 All notable changes to the `lexical_pipeline` kernel. Newest first.
 
+## 2026-09-22 — Bounded rERP extraction and optional group null audit (JIA-91)
+
+`feat/rerp-bipolar`: `load_continuous_hg(n_jobs=...)` bounds extraction/resampling workers for Slurm; historical default stays -1. `sign_flip_cluster(return_null=True)` optionally returns the exact maximum-cluster null; default keys and statistics are unchanged. UP driver uses these for bipolar production and audit. No output files changed by this commit.
+
 ## 2026-09-22 — Preserve HGA cluster nulls without changing inference (JIA-149)
 
 Branch `feat/jia-149-win3-p05`: optional `null_callback` on

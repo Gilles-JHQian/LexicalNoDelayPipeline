@@ -20,7 +20,8 @@ from scipy import stats
 logger = logging.getLogger(__name__)
 
 
-def sign_flip_cluster(data, times, n_perm=2000, p_thresh=0.05, seed=0):
+def sign_flip_cluster(data, times, n_perm=2000, p_thresh=0.05, seed=0,
+                      return_null=False):
     """One-sample sign-flip cluster-permutation test vs 0 over the lag axis.
 
     Parameters
@@ -31,6 +32,7 @@ def sign_flip_cluster(data, times, n_perm=2000, p_thresh=0.05, seed=0):
     n_perm : int          number of sign-flip permutations.
     p_thresh : float      cluster-forming per-lag threshold (two-sided).
     seed : int            RNG seed (deterministic).
+    return_null : bool    Include the exact null maximum cluster masses.
 
     Returns
     -------
@@ -85,8 +87,11 @@ def sign_flip_cluster(data, times, n_perm=2000, p_thresh=0.05, seed=0):
     clusters.sort(key=lambda c: c[3])
     logger.info("sign_flip_cluster: n=%d, %d observed clusters, %d significant",
                 n, len(obs), int(any(c[3] < p_thresh for c in clusters)))
-    return {"t_obs": t_obs, "sig_mask": sig_mask, "clusters": clusters,
-            "times": np.asarray(times)}
+    result = {"t_obs": t_obs, "sig_mask": sig_mask, "clusters": clusters,
+              "times": np.asarray(times)}
+    if return_null:
+        result["null_max"] = null_max
+    return result
 
 
 def pool_channels(kernels_by_subject):

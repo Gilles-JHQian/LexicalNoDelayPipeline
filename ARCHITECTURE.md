@@ -985,3 +985,8 @@ resources are 2 CPUs / 8 GB / 72 h on common. Monthly runtime uses flock and
 preserves nonzero exits; invocation logs are unique even when scrontab reuses its
 job ID. No scientific package installation, driver dependency or H5 format change
 is needed. See `ops/storage_guard/MONTHLY.md` for limits, deployment and restore.
+
+
+### rERP batch resource and audit options (JIA-91, 2026-09-22)
+
+`rerp.io.load_continuous_hg(..., n_jobs=-1)` forwards the worker count to per-run resampling and gamma extraction. Drivers should set it to their Slurm allocation. `rerp.group.sign_flip_cluster(..., return_null=False)` and `group_target_test` accept opt-in exact `null_max` retention without changing the existing statistic or default return contract.
