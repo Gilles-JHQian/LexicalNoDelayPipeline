@@ -1,5 +1,9 @@
 # `lexical_pipeline` — Architecture & Module Reference
 
+JIA-149: `stats.hga.windowed_cluster_with_extent(..., null_callback=None)`
+optionally retains temporal cluster-null draws via `stats.permutation_audit`.
+Existing callers are unchanged. See `docs/hga_permutation_audit.md`.
+
 JIA-80 additions: `decomposition.component_groups` validates named fixed NMF
 groups; `decoding.preparation` aligns pseudo-populations and applies joint QC.
 See `docs/nmf_component_decoding.md`. Windowed decoding now also returns the

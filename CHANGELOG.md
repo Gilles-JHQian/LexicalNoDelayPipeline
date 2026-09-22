@@ -2,6 +2,17 @@
 
 All notable changes to the `lexical_pipeline` kernel. Newest first.
 
+## 2026-09-22 — Preserve HGA cluster nulls without changing inference (JIA-149)
+
+Branch `feat/jia-149-win3-p05`: optional `null_callback` on
+`windowed_cluster_with_extent` captures all installed-ieeg maximum-cluster null
+draws and permutation-statistic summaries for the window and optional extent
+test. The audited adapter uses private function globals, with no installed
+module mutation. Default callers and thresholds are unchanged. Serial seeded
+regression matches upstream exactly at 0.1 and 0.05; saved draws reconstruct
+the masks, and a threaded test verifies channel attribution. See
+`docs/hga_permutation_audit.md` for retained data and multiplicity limits.
+
 ## 2026-09-17 — Opt-in last-phone onset alignment (JIA-151)
 
 Branch `feat/lp-alignment`: add strict `load_last_phone_onsets` and generic
