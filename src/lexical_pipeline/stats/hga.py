@@ -91,6 +91,7 @@ def windowed_cluster_with_extent(
     win_act, win_bsl, full_act, full_bsl,
     n_channels, n_times, w0,
     p_thresh=0.1, n_perm=5000, tails=1, ignore_adjacency=1, n_jobs=-1,
+    null_callback=None,
 ):
     """Window-restricted permutation cluster test, embedded + grown to full extent.
 
@@ -121,6 +122,10 @@ def windowed_cluster_with_extent(
         Cluster-forming threshold (also the pointwise suprathreshold for growth).
     tails : int
         1 (greater), -1 (less), or 2 (two-sided).
+    null_callback : callable, optional
+        Called as ``callback(stage, channel, record)`` from worker threads.
+        Retains upstream cluster-null draws and statistic summaries without
+        changing inference. Stages are ``window`` and optional ``full_extent``.
 
     Returns
     -------
@@ -129,7 +134,15 @@ def windowed_cluster_with_extent(
     mask_w, pvals_w : np.ndarray
         The window-only mask/pvals (for the caller's sig-channel selection).
     """
-    mask_w, pvals_w = time_perm_cluster(win_act, win_bsl,
+    def cluster_test(stage, act, bsl, **kwargs):
+        if null_callback is None:
+            return time_perm_cluster(act, bsl, **kwargs)
+        from .permutation_audit import time_perm_cluster_audited
+        return time_perm_cluster_audited(
+            act, bsl, audit_callback=lambda ch, record: null_callback(stage, ch, record),
+            **kwargs)
+
+    mask_w, pvals_w = cluster_test('window', win_act, win_bsl,
                                         p_thresh=p_thresh,
                                         ignore_adjacency=ignore_adjacency,
                                         n_perm=n_perm, n_jobs=n_jobs,
@@ -146,7 +159,7 @@ def windowed_cluster_with_extent(
     #     through contiguous cluster-forming-threshold samples over the full
     #     epoch. Skipped unless a cluster actually reaches a window edge. ---
     if mask[:, w0].any() or mask[:, w1 - 1].any():
-        _, pvals_full = time_perm_cluster(full_act, full_bsl,
+        _, pvals_full = cluster_test('full_extent', full_act, full_bsl,
                                           p_thresh=p_thresh,
                                           ignore_adjacency=ignore_adjacency,
                                           n_perm=n_perm, n_jobs=n_jobs,
