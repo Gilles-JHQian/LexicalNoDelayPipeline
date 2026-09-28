@@ -127,8 +127,10 @@ repo ships a `dataset.toml`; the kernel's CLIs read it as argparse defaults.
     `output_task` (**load-bearing** derivative task tag written into output
     BIDSPaths).
   - `[preproc]` policy methods: `should_drop_trigger(subject)`,
-    `needs_crop(subject)` (crop_empty set), `recon_id(subject)` (BIDS id →
-    FreeSurfer recon id, e.g. `D0019 → D19` via a `recon_id_format`).
+    `needs_crop(subject)` (crop_empty set), `recon_id(subject)` (preferred BIDS
+    id → recon id, via `recon_id_format` plus per-subject override) and
+    `resolve_recon_id(subject, recon_dir)` (verify preferred atlas, then safe
+    unsuffixed fallback; never guess another A/B variant).
   - `table(name)` gives raw dict access for other per-dataset tables.
 
 **Driver contract:** drivers inject dataset-specific paths/subject-sets purely
@@ -231,8 +233,11 @@ methods, selected by `roi_method`.
   `"A–B"` name with `mix=True`; all-WM gives `WM`, otherwise `Unknown`.
 - **`main(bids_root, recon_dir, subject, ref, roi_method, radius_mm, config)`**
   — join to `data/a2009s.csv` / `FreeSurferColorLUT.txt`, write per-electrode
-  labels. Uses `config.recon_id` to map BIDS subject → FreeSurfer recon.
-  - **`roi_method='center'` (default)** — sample the atlas at the electrode
+  labels. Uses `config.resolve_recon_id` to select a verified atlas: explicit
+  `[preproc.recon_subject_overrides]` identity first, then unsuffixed `D{n}`;
+  no blind A/B substitution. Electrode units come from the matching
+  `coordsystem.json` (`m`/`mm`) rather than per-contact magnitude guesses.
+  - **`roi_method='center'` (explicit opt-in)** — sample the atlas at the electrode
     location only, matching the standalone reference pipeline
     (`reference/parcellation.py`) label-for-label. `ref='car'`: one center
     voxel per contact. `ref='bipolar'`: the two endpoint contacts are read
@@ -245,7 +250,7 @@ methods, selected by `roi_method`.
     name for derivatives built before it existed. A sidecar that disagrees with
     `electrodes.tsv` is an error, never a silent fallback; a name that is not
     `<subject>_<shank><n1>-<n2>` is an error rather than a guess.
-  - **`roi_method='sphere'` (legacy)** — majority vote over a `radius_mm`
+  - **`roi_method='sphere'` (default, `radius_mm=3.0`)** — majority vote over a `radius_mm`
     neighborhood in voxel space, the original MATLAB-compatible behavior
     (`fraction` / `2nd`–`3rd label` columns, `'Intersection'` marking).
     **No bipolar branch**: it takes no `ref`/`subject`/`bids_root`, votes around
@@ -255,15 +260,14 @@ methods, selected by `roi_method`.
 - Both write `center` / `label` / `roi` / `hemi`, so `decoding.parc_utils`
   (which keys off `roi` plus the a2009s sub-label in `label`) is unchanged.
   Outputs are separated on disk by the `processing` entity — `proc-center`
-  vs `proc-<N>mm`. **Downstream readers glob `derivatives/parcellation` by
-  subject/ref only, so the two must not coexist for one subject** or the rows
-  get concatenated twice.
-- `load_parcellation(bids_root, reference, *, processing='center', atlas,
+  vs `proc-<N>mm`. The reader always pins `processing`, so both can coexist;
+  unpinned ad hoc globs remain unsafe.
+- `load_parcellation(bids_root, reference, *, processing='3mm', atlas,
   subjects)` — the reader for those files, beside the writer. Replaces four
   hand-copied driver-side copies. `processing` has **no `None` escape hatch**
   (it raises), and `name` uniqueness is asserted after the concat: pinning is a
-  convention, but the uniqueness check is what actually catches a stale
-  `proc-3mm` sitting beside the pinned file (and also catches two subjects
+  convention, but the uniqueness check is what actually catches duplicate
+  selected files (and also catches two subjects
   sharing a contact name). Returns a DataFrame with coordinates still in
   **metres** — callers that want mm must scale. It does not call `process_parc`;
   ROI-scheme collapsing stays in `decoding.parc_utils`.

@@ -2,7 +2,7 @@
 
 Two ROI-assignment methods are available via ``roi_method``:
 
-``'center'`` (default)
+``'center'`` (explicit opt-in)
     Sample the atlas at the electrode location only -- no neighborhood. This is
     the algorithm used by the standalone reference pipeline
     (``reference/parcellation.py``): for ``ref='car'`` one center voxel per
@@ -12,7 +12,7 @@ Two ROI-assignment methods are available via ``roi_method``:
     tissue ROIs along a bipolar pair produce a joined ``"A–B"`` ROI (en dash,
     as in the reference) with ``mix=True``.
 
-``'sphere'`` (legacy)
+``'sphere'`` (default: 3 mm)
     Majority vote over a ``radius_mm`` spherical neighborhood in voxel space,
     reproducing the original MATLAB-compatible pipeline (``center`` /
     ``label`` / ``fraction`` / 2nd / 3rd columns, ``'Intersection'`` marking).
@@ -24,6 +24,7 @@ disk by the BIDS ``processing`` entity: ``proc-center`` vs ``proc-<N>mm``.
 """
 
 import argparse
+import json
 import logging
 import re
 import sys
@@ -47,7 +48,7 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 
-def load_parcellation(bids_root, reference, *, processing='center',
+def load_parcellation(bids_root, reference, *, processing='3mm',
                       atlas='aparc2009s', subjects=None):
     """Read the parcellation CSVs this module writes, for one ROI method.
 
@@ -57,8 +58,8 @@ def load_parcellation(bids_root, reference, *, processing='center',
     reference : str
         Referencing scheme, e.g. ``'car'`` -- this is the ``datatype`` folder.
     processing : str
-        ROI method to pin: ``'center'`` or ``'<N>mm'``. Keyword-only and
-        **required**; there is deliberately no ``None`` escape hatch.
+        ROI method to pin: ``'center'`` or ``'<N>mm'``. Defaults to the
+        historical ``'3mm'``; there is deliberately no ``None`` escape hatch.
     atlas : str
         File ``suffix``, default ``'aparc2009s'``.
     subjects : list[str] or None
@@ -110,10 +111,14 @@ def load_parcellation(bids_root, reference, *, processing='center',
         wanted = {str(s) for s in subjects}
         files = [f for f in files if f.subject in wanted]
     if not files:
+        method_hint = ("--roi_method center" if processing == 'center' else
+                       f"--roi_method sphere --radius_mm {processing[:-2]}"
+                       if processing.endswith('mm') else
+                       f"the matching processing={processing!r} method")
         raise FileNotFoundError(
             f"No parcellation CSVs for proc-{processing} under "
             f"{parc_path.root}/sub-*/{reference}/. Run preprocess/parcellation.py "
-            f"with --roi_method {processing}, or pass a method that exists on "
+            f"with {method_hint}, or pass a method that exists on "
             f"disk (e.g. 3mm)."
         )
 
@@ -152,15 +157,34 @@ def tkr_ras_to_voxel(tkr_ras_mm, image):
     return (np.linalg.inv(image.header.get_vox2ras_tkr()) @ homogeneous)[:3]
 
 
-def _to_mm(xyz):
-    """Adaptive unit conversion for one BIDS electrode coordinate.
+def _to_mm(xyz, units='auto'):
+    """Convert a coordinate to millimetres using declared BIDS units.
 
-    Some BIDS inputs store positions in meters (``coordsystem.json`` declares
-    them), while the atlas and the tkRAS transform use millimeters. The
-    magnitude test keeps older millimeter TSVs working.
+    ``auto`` is retained only for direct legacy callers. Production main()
+    always supplies the matching coordsystem.json units, avoiding an incorrect
+    1000x conversion for small millimetre coordinates near the origin.
     """
     xyz = np.asarray(xyz, dtype=float)
+    if units == 'm':
+        return xyz * 1000.0
+    if units == 'mm':
+        return xyz
+    if units != 'auto':
+        raise ValueError(f"Unsupported iEEG coordinate units: {units!r}")
     return xyz * 1000.0 if np.max(np.abs(xyz)) < 10 else xyz
+
+
+def _electrode_units(elec_path):
+    """Read the coordsystem sidecar paired with one electrodes.tsv."""
+    path = str(elec_path)
+    if not path.endswith('_electrodes.tsv'):
+        raise ValueError(f"Not an electrodes.tsv path: {path}")
+    sidecar = path[:-len('_electrodes.tsv')] + '_coordsystem.json'
+    with open(sidecar, encoding='utf-8') as handle:
+        units = json.load(handle).get('iEEGCoordinateUnits')
+    if units not in ('m', 'mm'):
+        raise ValueError(f"Unsupported or missing iEEGCoordinateUnits in {sidecar}: {units!r}")
+    return units
 
 
 def _label_at(xyz_mm, atlas_img, atlas_data, id_to_name, what=''):
@@ -332,7 +356,8 @@ def _bipolar_endpoints(bids_root, subject, names):
 
 
 def _assign_center(
-    elec_tsv, subject, bids_root, ref, atlas_img, atlas_data, id_to_name, atlas_to_gross
+    elec_tsv, subject, bids_root, ref, atlas_img, atlas_data, id_to_name,
+    atlas_to_gross, units='auto'
 ):
     """Assign ROIs by sampling the atlas at electrode locations only.
 
@@ -345,7 +370,8 @@ def _assign_center(
     endpoints = {}
     endpoint_source = ''
     if ref == 'bipolar':
-        contacts, _ = _load_electrodes(bids_root, subject, 'clean')
+        contacts, contact_paths = _load_electrodes(bids_root, subject, 'clean')
+        contact_units = _electrode_units(contact_paths[0])
         contact_lookup = {
             _strip_subject_prefix(row['name'], subject): row
             for _, row in contacts.iterrows()
@@ -361,7 +387,7 @@ def _assign_center(
     midpoint_errors = []
     for idx, row in elec_tsv.iterrows():
         # Normalize once at input; everything below is in millimeters.
-        xyz = _to_mm(np.array([row['x'], row['y'], row['z']], dtype=float))
+        xyz = _to_mm(np.array([row['x'], row['y'], row['z']], dtype=float), units)
         name = str(row['name'])
 
         if ref == 'bipolar':
@@ -372,8 +398,8 @@ def _assign_center(
                     f"Missing endpoint contact(s) for {name}: {', '.join(missing)}"
                 )
             row_1, row_2 = contact_lookup[contact_1], contact_lookup[contact_2]
-            xyz_1 = _to_mm(np.array([row_1['x'], row_1['y'], row_1['z']], dtype=float))
-            xyz_2 = _to_mm(np.array([row_2['x'], row_2['y'], row_2['z']], dtype=float))
+            xyz_1 = _to_mm(np.array([row_1['x'], row_1['y'], row_1['z']], dtype=float), contact_units)
+            xyz_2 = _to_mm(np.array([row_2['x'], row_2['y'], row_2['z']], dtype=float), contact_units)
             midpoint_errors.append(
                 (float(np.max(np.abs((xyz_1 + xyz_2) / 2.0 - xyz))), name)
             )
@@ -429,7 +455,8 @@ def _assign_center(
     return elec_tsv
 
 
-def _assign_sphere(elec_tsv, atlas_img, atlas_data, id_to_name, atlas_to_gross, radius_mm):
+def _assign_sphere(elec_tsv, atlas_img, atlas_data, id_to_name, atlas_to_gross,
+                   radius_mm, units='auto'):
     """Legacy MATLAB-compatible spherical-neighborhood majority vote."""
     names = elec_tsv["name"].values
 
@@ -468,10 +495,8 @@ def _assign_sphere(elec_tsv, atlas_img, atlas_data, id_to_name, atlas_to_gross, 
         # atlas_data is indexed [i, j, k], matching the (i, j, k) axis order the
         # transform returns (i from x, j from z, k from y for the conform).
 
-        # Adaptive unit conversion: if coordinates look like meters (|value|
-        # < 10), convert to mm. Some BIDS inputs store positions in meters,
-        # while the atlas and tkRAS transform use millimeters.
-        ras = _to_mm(ras)
+        # Production passes declared BIDS units, not a per-contact magnitude guess.
+        ras = _to_mm(ras, units)
 
         # RAS (mm) -> continuous voxel IJK via the FreeSurfer header, rounded
         # to the nearest voxel.
@@ -686,8 +711,8 @@ def main(
     recon_dir: str = None,
     subject: str = None,
     ref: str = 'car',
-    roi_method: str = 'center',
-    radius_mm: float = 10.0,
+    roi_method: str = 'sphere',
+    radius_mm: float = 3.0,
     config: str = None,
     **kwargs
 ):
@@ -707,11 +732,11 @@ def main(
         Reference type. This decides which BIDS derivatives folder we use
         to read the electrodes.tsv ("clean" for car, "bipolar" for bipolar).
     roi_method : {"center", "sphere"}
-        How the ROI is decided. ``"center"`` (default) samples the atlas at
+        How the ROI is decided. ``"center"`` (explicit opt-in) samples the atlas at
         the electrode location only and matches the standalone reference
         pipeline; under ``ref="bipolar"`` it also labels the two endpoint
         contacts and merges the three via :func:`consensus_roi`.
-        ``"sphere"`` is the legacy ``radius_mm`` neighborhood majority vote.
+        ``"sphere"`` (default, 3 mm) is the legacy neighborhood majority vote.
     radius_mm : float
         Radius of the spherical neighborhood (in mm/voxels) for majority
         voting around each electrode. Only used when ``roi_method="sphere"``.
@@ -732,6 +757,7 @@ def main(
     # match the MATLAB pipeline.
     description = 'bipolar' if ref == 'bipolar' else 'clean'
     elec_tsv, elec_path = _load_electrodes(bids_root, subject, description)
+    units = _electrode_units(elec_path[0])
 
     logger.info(f"Found electrode files: {elec_path}")
 
@@ -741,10 +767,9 @@ def main(
     elec_tsv = elec_tsv.drop(columns=['size'], errors='ignore')
     logger.info(f"Loaded {len(elec_tsv)} electrodes from BIDS electrodes.tsv")
 
-    # subject_id = subject.replace('00', '')
-    # Convert BIDS subject ID (e.g. "D0019") to the FreeSurfer/ECoG_Recon ID
-    # (e.g. "D19"). This mirrors how the MATLAB pipeline organizes subjects.
-    subject_id = cfg.recon_id(subject)
+    # Resolve BIDS ID to an existing atlas. Configured A/B identity is preferred;
+    # an existing unsuffixed D{n} is the storage fallback. Never guess D{n}B.
+    subject_id = cfg.resolve_recon_id(subject, recon_dir)
 
     # -------------------------------------------------------------------------
     # 2. Load subject-specific atlas volume (aparc.a2009s+aseg.mgz)
@@ -812,11 +837,12 @@ def main(
     if roi_method == 'center':
         elec_tsv = _assign_center(
             elec_tsv, subject, bids_root, ref,
-            atlas_img, atlas_data, id_to_name, atlas_to_gross,
+            atlas_img, atlas_data, id_to_name, atlas_to_gross, units,
         )
     else:
         elec_tsv = _assign_sphere(
             elec_tsv, atlas_img, atlas_data, id_to_name, atlas_to_gross, radius_mm,
+            units,
         )
 
     # After all electrodes are processed, if ref is car, prefix all
@@ -855,10 +881,8 @@ if __name__ == "__main__":
     # ---------------------------------------------------------------------
     # This allows the script to be called directly, e.g.:
     #
-    #   python parcellation.py \
-    #       --subject D0019 \
-    #       --roi_method center \
-    #       --ref car
+    #   python parcellation.py --subject D0019 --ref car
+    # writes historical proc-3mm; pass --roi_method center explicitly to opt in.
     #
     # so that we can easily test subjects and compare against the MATLAB
     # validation CSVs.
@@ -871,9 +895,9 @@ if __name__ == "__main__":
                         help="Path to dataset.toml (default: $LEXPIPE_DATASET_CONFIG or upward search).")
     parser.add_argument("--ref", type=str, default='car', choices=['car', 'bipolar'],
                         help="Reference type: 'car' (monopolar) or 'bipolar'.")
-    parser.add_argument("--roi_method", type=str, default='center', choices=['center', 'sphere'],
-                        help="ROI assignment: 'center' (electrode location only, "
-                             "reference-aligned) or 'sphere' (legacy radius_mm vote).")
+    parser.add_argument("--roi_method", type=str, default='sphere', choices=['center', 'sphere'],
+                        help="ROI assignment: 'sphere' (default, 3 mm legacy vote) "
+                             "or 'center' (explicit electrode-location opt-in).")
     parser.add_argument("--radius_mm", type=float, default=3.0,
                         help="Sphere radius in mm/voxels for neighborhood voting "
                              "(only used with --roi_method sphere).")

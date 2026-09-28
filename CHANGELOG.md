@@ -2,6 +2,19 @@
 
 All notable changes to the `lexical_pipeline` kernel. Newest first.
 
+## 2026-09-28 — Verified recon identity, declared units and 3 mm defaults (JIA-158)
+
+`fix/jia-158-preproc-health`: parcellation now resolves a per-dataset split-recon
+override against the actual atlas, falling back only to an existing unsuffixed
+`D{n}` directory. It never silently selects another A/B variant. The production
+writer converts electrode coordinates using each matching BIDS coordsystem
+sidecar's declared `m`/`mm` units, avoiding a 1000× error for millimetre
+coordinates near the origin. The writer, CLI and reader default to the
+historical 3 mm sphere method; `center` is still available explicitly.
+No existing atlas, coordinates, parcellation CSV or downstream result was
+rewritten. JIA-21's read-only audit found 14,902 existing `proc-3mm` rows
+reproduce the header-based transform, not an uncorrected global 2 mm offset.
+
 ## 2026-09-22 — Bounded rERP extraction and optional group null audit (JIA-91)
 
 `feat/rerp-bipolar`: `load_continuous_hg(n_jobs=...)` bounds extraction/resampling workers for Slurm; historical default stays -1. `sign_flip_cluster(return_null=True)` optionally returns the exact maximum-cluster null; default keys and statistics are unchanged. UP driver uses these for bipolar production and audit. No output files changed by this commit.
