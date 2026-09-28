@@ -48,6 +48,29 @@ repo's `REFACTOR_PROPOSAL.md` / `REFACTOR_MANIFEST.md` for the file-by-file plan
 Phase 1 (agnostic leaf modules): `decoding.decoder`, `decoding.cross_decoder`,
 `decoding.parc_utils`, `preprocess.save_bipolar_derivative`.
 
+## Parcellation contract (JIA-158)
+
+`python -m lexical_pipeline.preprocess.parcellation --subject D0139` writes
+historical `proc-3mm` by default (`sphere`, radius 3 mm). `center` remains
+available only with `--roi_method center`; `load_parcellation` also defaults
+to reading `proc-3mm`. The writer reads the matching `coordsystem.json` for
+coordinate units and uses the atlas header's `inv(vox2ras_tkr)` to index voxels.
+The BIDS `space-ACPC` token in these historical derivatives does not by itself
+prove scanner-RAS geometry; their native tkRAS provenance must be verified for
+new datasets.
+
+Configure split FreeSurfer IDs in each dataset's `dataset.toml`:
+
+```toml
+[preproc.recon_subject_overrides]
+D0139 = "D139A"
+```
+
+The preferred ID is used only if its atlas exists. An existing unsuffixed
+`D139` atlas is an allowed storage fallback; `D139B` is never guessed. Add
+future split subjects explicitly. No atlas or derivative is rewritten by the
+resolver itself.
+
 ## Multiple generalized-decoding targets (JIA-144)
 
 ```python

@@ -16,6 +16,7 @@ config is independent of where the code lives or the current working directory.
 from __future__ import annotations
 
 import os
+import re
 import tomllib
 from typing import Any
 
@@ -110,9 +111,37 @@ class DatasetConfig:
         return subject in set(self.table("preproc").get("crop_empty", []))
 
     def recon_id(self, subject: str) -> str:
-        """Map a BIDS subject id to its FreeSurfer recon id (e.g. D0019 -> D19)."""
+        """Preferred FreeSurfer ID; dataset-specific split recons override D{n}."""
+        overrides = self.table("preproc").get("recon_subject_overrides", {})
+        if subject in overrides:
+            result = str(overrides[subject])
+            if not re.fullmatch(r"[A-Za-z][0-9]+[A-Za-z]*", result):
+                raise ValueError(f"Invalid recon ID override for {subject}: {result!r}")
+            return result
         fmt = self.table("preproc").get("recon_id_format", "D{n}")
         return fmt.format(n=int(subject[1:]))
+
+    def resolve_recon_id(self, subject: str, recon_dir: str,
+                         required_file: str = "mri/aparc.a2009s+aseg.mgz") -> str:
+        """Select a verified recon, allowing a configured split ID or plain D{n}.
+
+        A configured A/B identity wins when available; the unsuffixed directory
+        is a safe storage fallback. Never infer another A/B identity from a glob:
+        for a future split subject, add an explicit override to dataset.toml.
+        """
+        preferred = self.recon_id(subject)
+        base = self.table("preproc").get("recon_id_format", "D{n}").format(
+            n=int(subject[1:]))
+        candidates = list(dict.fromkeys((preferred, base)))
+        for candidate in candidates:
+            if os.path.isfile(os.path.join(recon_dir, candidate, required_file)):
+                return candidate
+        raise FileNotFoundError(
+            f"No recon atlas for BIDS {subject}; tried "
+            + ", ".join(os.path.join(recon_dir, c, required_file) for c in candidates)
+            + ". Add [preproc.recon_subject_overrides] for a split recon; "
+            "A/B variants are never guessed."
+        )
 
 
 def load(path: str | None = None) -> DatasetConfig:
