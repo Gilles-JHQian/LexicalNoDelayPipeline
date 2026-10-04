@@ -2,6 +2,17 @@
 
 All notable changes to the `lexical_pipeline` kernel. Newest first.
 
+## 2026-10-03 — TFR cluster significance kernel (JIA-195)
+
+Branch `feat/tfr-cluster-significance` moves the NoDelay task-vs-baseline
+frequency×time permutation-cluster call into `stats.tfr`. The API accepts
+per-trial power TFRs, checks channel/frequency alignment, crops the requested
+task window, and returns the within-channel corrected mask, pointwise p-values
+and sampled time axis. It retains `ieeg`'s `ignore_adjacency=1` behavior and
+retries a failed parallel call serially. A second failure now raises instead of
+being silently saved as an empty significance mask. Dataset windows, output
+paths and product schema stay in the driver; no production results are rewritten.
+
 ## 2026-09-28 — Verified recon identity, declared units and 3 mm defaults (JIA-158)
 
 `fix/jia-158-preproc-health`: parcellation now resolves a per-dataset split-recon

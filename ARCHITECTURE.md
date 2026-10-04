@@ -69,6 +69,7 @@ src/lexical_pipeline/
 
   stats/                            Group/permutation statistics
     hga.py                          Trial outlier removal + baseline z-score + windowed perm-cluster w/ extent growth
+    tfr.py                          Per-channel frequency×time cluster test vs separate baseline TFR
     timing.py                       Duration / equivalent width / decay / peak readout of a time series
     timeresolved.py                 Per-timepoint partial correlation + permutation null (FWL, vectorized)
     permutation.py                  Within-group shuffle indices, (r+1)/(B+1) p-values, BH-FDR
@@ -420,7 +421,7 @@ percentile as the minimum detectable AUC.
 
 ---
 
-## `stats` — permutation-cluster HGA machinery
+## `stats` — permutation-cluster inference
 
 ### `hga.py`
 Reusable machinery shared by the per-dataset HGA drivers (`time_perm_bands` and
@@ -444,6 +445,20 @@ the `diff_*` contrast scripts).
   caller's sig-channel selection. *(Per MEMORY: the backward extent growth here is
   the source of some pre-stim significance leakage — the growth walks left out of
   the window edge whenever the edge sample is significant.)*
+
+### `tfr.py`
+**`cluster_tfr_against_baseline(task_tfr, baseline_tfr, window, *, p_thresh,
+tails, n_perm, n_jobs, seed)`** accepts unnormalized per-trial `EpochsTFR` power,
+crops the task to the inclusive window, then calls the installed
+`ieeg.calc.stats.time_perm_cluster` with `ignore_adjacency=1`. This connects
+frequency and time bins within each channel, with no channel adjacency. It
+checks channel order and frequency alignment, returns `(mask, pvals, times)` on
+the cropped axis, and retries a failed parallel call once serially. A second
+failure raises; it is not interpreted as no significant channels. `mask` has
+within-channel cluster correction; `pvals` are pointwise. There is no
+correction across channels, phases, conditions or frequency-band selections.
+The dataset driver owns phase windows, path conventions, z-scoring, significant
+channel selection and writing the TFR/statistics derivatives.
 
 ### `timing.py`
 How long a response lasts, as opposed to where it peaks. `rerp/readout.py` gives
