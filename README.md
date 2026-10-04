@@ -23,7 +23,7 @@ pip install -e /hpc/home/jq81/repos/LexicalNoDelayPipeline --no-deps --no-build-
 src/lexical_pipeline/
   preprocess/    denoise / apply_muscle / apply_eeg / save_bipolar_derivative / parcellation / epoching engine
   lexicon/       uniqueness-point (UP/DP) computation + landmark-aligned epoching
-  stats/         permutation-cluster HGA machinery + result packaging
+  stats/         HGA and TFR permutation-cluster inference + result packaging
   decoding/      decoder / cross_decoder / parc_utils + decoding engines
   decomposition/ NMF / Semi-NMF / TCA / dPCA math
   data/          packaged atlas resources (FreeSurferColorLUT.txt, a2009s.csv)
