@@ -1,3 +1,11 @@
+## 2026-10-04 — Explicit input/output HGA phase windows (JIA-149)
+
+- Branch `feat/jia-149-split-phase-windows`: add validated dataset-neutral
+  statistical window mapping and output filtering; one extraction phase can
+  supply multiple named tests. Legacy phase-to-window mappings retain order
+  and identity; no change to permutation inference/defaults.
+- UP driver consumes this optional mapping; no ND changes or generated results.
+
 # Changelog
 
 All notable changes to the `lexical_pipeline` kernel. Newest first.
