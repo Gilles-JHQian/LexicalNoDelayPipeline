@@ -1009,3 +1009,15 @@ is needed. See `ops/storage_guard/MONTHLY.md` for limits, deployment and restore
 ### rERP batch resource and audit options (JIA-91, 2026-09-22)
 
 `rerp.io.load_continuous_hg(..., n_jobs=-1)` forwards the worker count to per-run resampling and gamma extraction. Drivers should set it to their Slurm allocation. `rerp.group.sign_flip_cluster(..., return_null=False)` and `group_target_test` accept opt-in exact `null_max` retention without changing the existing statistic or default return contract.
+
+
+## Named HGA statistical windows (JIA-149)
+
+`stats.phase_windows.resolve_phase_windows` normalizes legacy
+`{phase: (start, stop)}` and explicit
+`{output_phase: {"input_phase": source, "window": [start, stop]}}`
+configurations into immutable `PhaseWindow` records. Input/output filters
+preserve requested order and allow resuming one of several windows sharing an
+epoch. It performs no realignment or inference; dataset presets belong to the
+driver. Existing HGA numerical functions and defaults are unchanged.
+See `docs/phase_windows.md`.
