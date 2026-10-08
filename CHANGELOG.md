@@ -1,3 +1,11 @@
+## 2026-10-08 — Trial-distribution d′ for contrast NMF (JIA-174)
+
+- Branch `feat/jia-174-dprime-split6-nmf`: add dataset-neutral sample moments
+  and signed d′ with ddof=1, equal-class variance weighting and explicit NaN
+  for undefined variance. Match JIA-215/216/217; no row L2 or Hedges correction.
+- UP contrast drivers consume this API; existing permutation tests are unchanged.
+  See `docs/dprime.md`. No generated results or environment reinstall.
+
 ## 2026-10-04 — Explicit input/output HGA phase windows (JIA-149)
 
 - Branch `feat/jia-149-split-phase-windows`: add validated dataset-neutral

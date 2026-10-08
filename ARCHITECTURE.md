@@ -1,5 +1,10 @@
 # `lexical_pipeline` — Architecture & Module Reference
 
+JIA-174: `stats.effect_size` provides `sample_moments`,
+`dprime_from_moments`, and `dprime` for signed trial-distribution contrasts.
+Sample variances use ddof=1; undefined variance remains NaN. No row scaling,
+selection, inference or I/O is performed. See `docs/dprime.md`.
+
 JIA-149: `stats.hga.windowed_cluster_with_extent(..., null_callback=None)`
 optionally retains temporal cluster-null draws via `stats.permutation_audit`.
 Existing callers are unchanged. See `docs/hga_permutation_audit.md`.
