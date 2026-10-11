@@ -64,3 +64,13 @@ def test_cache_policy_must_match():
     for value in (None, "old"):
         with pytest.raises(ValueError, match="rebuild"):
             require_trial_policy(value)
+
+
+def test_delay_errors_and_spoken_payload_are_preserved():
+    from lexical_pipeline.behavior import response_errors
+    errors = response_errors("LexicalDelay")
+    tags = ["NOISY_BSL", "ERR_TASK/NOISY_BSL", "REP_MIS/wrongword", "CORRECT/ERR_RESP"]
+    assert response_valid_mask(tags, error_tags=errors).tolist() == [True,False,False,False]
+    assert clean_baseline_mask(tags, error_tags=errors).tolist() == [False,False,True,True]
+    with pytest.raises(ValueError):
+        response_valid_mask(["unknown"], error_tags=errors)
