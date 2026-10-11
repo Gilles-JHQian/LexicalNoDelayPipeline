@@ -1,3 +1,9 @@
+## 2026-10-11 — JIA-227 window-response primitives
+
+Add stats.window_response for finite whole-window trial means, subject t summaries
+and Hotelling task-contrast inference. No dataset policy or existing defaults change.
+See docs/window_response.md; UP/Avalon orchestration owns selection and FDR families.
+
 ## 2026-10-11 — JIA-224 baseline-only NOISY_BSL policy
 
 `behavior` centralizes annotation parsing, task response validity and pre-Cue
