@@ -41,3 +41,8 @@ Validation: task/reference truth table, mixed tags, malformed annotations,
 rERP fit/reference independence, subject exclusions, numeric z-score against a
 contaminated reference pool (existing ieeg sample SD), TFR reference-only
 selection, and cache version rejection. No full production rerun is implied.
+
+`response_errors(dataset)` exposes the existing Delay error vocabulary for
+cross-dataset visualization. Delay REP_MIS spoken-token payloads remain errors;
+NOISY_BSL remains an independent baseline flag. Baseline helpers accept the
+same explicit error_tags vocabulary. ND/UP defaults are unchanged.

@@ -6,7 +6,9 @@ independent response errors still exclude them. HGA z-score and TFR baseline
 inference select clean references and require annotation metadata. rERP keeps
 noisy-baseline task trials by default; legacy dropping requires an explicit
 diagnostic flag. Cache policy is `noisy_bsl_precue_only_v2`.
-See `docs/noisy_baseline_policy.md`. No production products are regenerated.
+Delay visualization uses its established error vocabulary via `response_errors`;
+REP_MIS spoken-token payloads remain errors. See `docs/noisy_baseline_policy.md`.
+No production products are regenerated.
 
 ## 2026-10-11 — JIA-94 optional behavioral subject policy
 
