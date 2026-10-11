@@ -155,7 +155,8 @@ RESP_ERROR_TAGS = ("RESP_ERR", "LATE_RESP", "EARLY_RESP")
 
 
 def filter_trials(tt, condition, keep_response_errors, keep_noisy_baseline=False,
-                  noisy_tag="NOISY_BSL", resp_error_tags=RESP_ERROR_TAGS):
+                  noisy_tag="NOISY_BSL", resp_error_tags=RESP_ERROR_TAGS, *,
+                  subject=None, dataset=None):
     """Select a task's trials, mirroring ``remove_response_error``.
 
     ``resp_correct`` marks trials with a VALID response, defined as the ABSENCE of
@@ -180,6 +181,8 @@ def filter_trials(tt, condition, keep_response_errors, keep_noisy_baseline=False
         (:func:`good_baseline_onsets`), so the z-scoring is unaffected. Default
         False keeps the original behavior (drop ``NOISY_BSL`` entirely).
     """
+    from lexical_pipeline.subject_selection import filter_subject_frame
+    tt = filter_subject_frame(tt, dataset, subject=subject, condition=condition)
     df = tt[tt["condition"] == condition].copy()
     n0 = len(df)
     acc = df["accuracy"].fillna("")

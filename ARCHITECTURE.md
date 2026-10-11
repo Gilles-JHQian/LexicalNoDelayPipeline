@@ -1,3 +1,12 @@
+## JIA-94 subject selection (2026-10-11)
+
+`subject_selection` owns optional dataset/condition subject rules, frame/list
+selection, provenance and frozen-plan compatibility. Drivers call it before
+behavior filtering/I/O; no task-specific cohort is hardcoded in the kernel.
+`rerp.design.filter_trials` adds keyword-only subject/dataset; token counts
+filter by `task_type`. Defaults and trial labels are unchanged. See
+`docs/subject_selection.md`.
+
 # `lexical_pipeline` — Architecture & Module Reference
 
 JIA-174: `stats.effect_size` provides `sample_moments`,

@@ -46,7 +46,7 @@ CORE_COLUMNS = ("content", "word_type", "neighborhood_density", "phonemes",
 MODES = ("all", "presented", "match")
 
 
-def retained_trial_counts(bids_root, excluded_subj, require_correct=True):
+def retained_trial_counts(bids_root, excluded_subj, require_correct=True, *, dataset=None):
     """Count trials per token among the *retained* subjects.
 
     Reads ``derivatives/behav/sub-*/behav/*desc-trial_end.tsv`` (one row per
@@ -57,6 +57,11 @@ def retained_trial_counts(bids_root, excluded_subj, require_correct=True):
 
     Returns ``(counts: dict[token -> n_trials], retained_subjects: list[str])``.
     """
+    from lexical_pipeline.subject_selection import (filter_subject_frame,
+        policy_provenance, subject_excluded)
+    if dataset is None and policy_provenance():
+        from lexical_pipeline.config import load
+        dataset = load(os.path.join(bids_root, "code", "dataset.toml")).output_task
     excluded = set(excluded_subj or [])
     pattern = os.path.join(bids_root, "derivatives", "behav", "sub-*", "behav",
                            "*desc-trial_end.tsv")
@@ -71,10 +76,13 @@ def retained_trial_counts(bids_root, excluded_subj, require_correct=True):
     retained = []
     for f in files:
         subj = os.path.basename(f).split("_")[0].replace("sub-", "")
-        if subj in excluded:
+        if subject_excluded(subj, dataset, excluded=excluded):
+            continue
+        d = pd.read_csv(f, sep="\t")
+        d = filter_subject_frame(d, dataset, subject=subj, condition_col="task_type")
+        if d.empty and policy_provenance():
             continue
         retained.append(subj)
-        d = pd.read_csv(f, sep="\t")
         if require_correct:
             r = d["response"].astype(str)
             d = d[r.str.contains("CORRECT") & ~r.str.contains("NOISY_BSL")]
