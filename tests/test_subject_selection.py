@@ -83,7 +83,7 @@ def test_token_counts_exclude_only_selected_subject_task(policy, tmp_path):
                   "response": ["CORRECT", "CORRECT", "NOISY_BSL"]}).to_csv(
         folder / "sub-D0100_desc-trial_end.tsv", sep="\t", index=False)
     counts, subjects = retained_trial_counts(tmp_path, [], dataset="UniquenessPoint")
-    assert counts == {"repeatword": 1}  # legacy correctness policy is unchanged
+    assert counts == {"repeatword": 1, "noisyword": 1}  # task baseline-noise exemption
     assert subjects == ["D0100"]
     counts, _ = retained_trial_counts(tmp_path, [], require_correct=False, dataset="UniquenessPoint")
     assert counts == {"repeatword": 1, "noisyword": 1}

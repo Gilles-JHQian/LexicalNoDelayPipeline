@@ -26,7 +26,8 @@ def cluster_tfr_against_baseline(task_tfr, baseline_tfr, window, *,
     task_tfr, baseline_tfr : mne.time_frequency.EpochsTFR
         Per-trial, unnormalized power with dimensions trial × channel ×
         frequency × time. Trial counts and time axes may differ. Channel order
-        and frequency bins must match exactly.
+        and frequency bins must match exactly. Baseline resp_annotation metadata
+        is required; NOISY_BSL references are excluded without dropping task trials.
     window : (float, float)
         Inclusive task time window in seconds. Its endpoints must lie within
         the task TFR time axis.
@@ -65,6 +66,8 @@ def cluster_tfr_against_baseline(task_tfr, baseline_tfr, window, *,
     if not np.array_equal(task_tfr.freqs, baseline_tfr.freqs):
         raise ValueError("task and baseline frequency bins differ")
 
+    from lexical_pipeline.behavior import clean_baseline_epochs
+    baseline_tfr = clean_baseline_epochs(baseline_tfr)
     task_window = task_tfr.copy().crop(tmin=tmin, tmax=tmax)
     act = task_window.data
     bsl = baseline_tfr.data

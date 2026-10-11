@@ -52,7 +52,7 @@ def retained_trial_counts(bids_root, excluded_subj, require_correct=True, *, dat
     Reads ``derivatives/behav/sub-*/behav/*desc-trial_end.tsv`` (one row per
     trial: ``content`` = token, ``response`` = list-string). Subjects in
     ``excluded_subj`` are dropped. With ``require_correct`` (default) only trials
-    whose response contains ``CORRECT`` and not ``NOISY_BSL`` are counted -- the
+    with no response-error tag are counted (including ``NOISY_BSL``-only) -- the
     same rule as ``remove_response_error`` in the dataset builder.
 
     Returns ``(counts: dict[token -> n_trials], retained_subjects: list[str])``.
@@ -84,8 +84,8 @@ def retained_trial_counts(bids_root, excluded_subj, require_correct=True, *, dat
             continue
         retained.append(subj)
         if require_correct:
-            r = d["response"].astype(str)
-            d = d[r.str.contains("CORRECT") & ~r.str.contains("NOISY_BSL")]
+            from lexical_pipeline.behavior import response_valid_mask
+            d = d[response_valid_mask(d["response"])]
         for tok, n in d["content"].value_counts().items():
             counts[tok] = counts.get(tok, 0) + int(n)
     return counts, sorted(retained)
@@ -116,7 +116,7 @@ def resolve_token_set(mode, stim_csv, bids_root=None, excluded_subj=(),
     min_trials : int
         Minimum retained-subject trials for ``mode='presented'``.
     require_correct : bool
-        Count only correct, non-noisy trials (``mode='presented'``).
+        Count response-valid task trials (``mode='presented'``).
 
     Returns
     -------
