@@ -129,3 +129,5 @@ For bounded continuous rERP extraction, pass `n_jobs` to
 `rerp.io.load_continuous_hg`. To archive the exact group-test null, call
 `rerp.group.group_target_test(..., return_null=True)` and persist its
 `null_max` array alongside the results. Defaults preserve existing callers.
+
+Optional dataset/task subject exclusions: [subject policy](docs/subject_selection.md).

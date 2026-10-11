@@ -1,3 +1,10 @@
+## 2026-10-11 — JIA-94 optional behavioral subject policy
+
+Added dataset/condition-specific opt-in subject exclusions, legacy-list union,
+policy provenance and frozen-plan checks. Token counts and rERP trial selection
+accept the policy; default cohorts and all trial-quality rules are unchanged.
+Branch: `feat/jia94-behavior-subject-filter`. See `docs/subject_selection.md`.
+
 ## 2026-10-08 — Trial-distribution d′ for contrast NMF (JIA-174)
 
 - Branch `feat/jia-174-dprime-split6-nmf`: add dataset-neutral sample moments
