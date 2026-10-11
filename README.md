@@ -131,3 +131,8 @@ For bounded continuous rERP extraction, pass `n_jobs` to
 `null_max` array alongside the results. Defaults preserve existing callers.
 
 Optional dataset/task subject exclusions: [subject policy](docs/subject_selection.md).
+
+## Behavioral QC
+
+See [NOISY_BSL policy](docs/noisy_baseline_policy.md) for task/reference masks,
+metadata requirements and cache migration (JIA-224).

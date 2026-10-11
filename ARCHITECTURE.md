@@ -1,3 +1,13 @@
+## 2026-10-11 — JIA-224 baseline-only NOISY_BSL policy
+
+`behavior` centralizes annotation parsing, task response validity and pre-Cue
+baseline selection. Task masks and token counts retain NOISY_BSL-only trials;
+independent response errors still exclude them. HGA z-score and TFR baseline
+inference select clean references and require annotation metadata. rERP keeps
+noisy-baseline task trials by default; legacy dropping requires an explicit
+diagnostic flag. Cache policy is `noisy_bsl_precue_only_v2`.
+See `docs/noisy_baseline_policy.md`. No production products are regenerated.
+
 ## JIA-94 subject selection (2026-10-11)
 
 `subject_selection` owns optional dataset/condition subject rules, frame/list

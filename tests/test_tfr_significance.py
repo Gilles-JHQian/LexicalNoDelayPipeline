@@ -1,5 +1,6 @@
 """Regression for the historical NoDelay TFR cluster call and failure handling."""
 
+import pandas as pd
 import numpy as np
 import pytest
 
@@ -8,10 +9,16 @@ from lexical_pipeline.stats import tfr as stats_tfr
 
 class _TFR:
     def __init__(self, data, times, ch_names=("A", "B"), freqs=(10., 20., 30.)):
+        self.metadata = pd.DataFrame({"resp_annotation": [["CORRECT"]] * len(data)})
         self.data = np.asarray(data)
         self.times = np.asarray(times)
         self.ch_names = list(ch_names)
         self.freqs = np.asarray(freqs)
+
+    def __getitem__(self, keep):
+        out = _TFR(self.data[keep], self.times, self.ch_names, self.freqs)
+        out.metadata = self.metadata.iloc[np.flatnonzero(keep)].reset_index(drop=True)
+        return out
 
     def copy(self):
         return _TFR(self.data.copy(), self.times.copy(), self.ch_names, self.freqs)
@@ -82,3 +89,15 @@ def test_axis_alignment_is_checked_before_inference(monkeypatch):
     baseline.freqs[0] = 9
     with pytest.raises(ValueError, match="frequency"):
         stats_tfr.cluster_tfr_against_baseline(task, baseline, (0.1, 0.4))
+
+
+def test_only_reference_trials_are_filtered(monkeypatch):
+    task, baseline = _inputs()
+    baseline.metadata.loc[0, "resp_annotation"] = "NOISY_BSL"
+    task.metadata.loc[0, "resp_annotation"] = "NOISY_BSL"
+    def inspect(act, bsl, **kwargs):
+        assert act.shape[0] == 8
+        np.testing.assert_array_equal(bsl, baseline.data[1:])
+        return np.zeros(act.shape[1:], bool), np.ones(act.shape[1:])
+    monkeypatch.setattr(stats_tfr, "time_perm_cluster", inspect)
+    stats_tfr.cluster_tfr_against_baseline(task, baseline, (0.1, 0.4), n_jobs=1)

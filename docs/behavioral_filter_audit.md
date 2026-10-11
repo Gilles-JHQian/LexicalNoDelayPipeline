@@ -1,3 +1,5 @@
+> Historical pre-JIA-224 audit. Current policy is in [noisy_baseline_policy.md](noisy_baseline_policy.md).
+
 # JIA-94: behavioral selection and NOISY_BSL audit
 
 Audit date: 2026-10-11. Scope: current kernel master, UP uniqueness_point,

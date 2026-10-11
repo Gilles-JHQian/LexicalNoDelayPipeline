@@ -154,9 +154,9 @@ def build_trial_table(raw, up_offsets, stim_phase="Auditory_stim",
 RESP_ERROR_TAGS = ("RESP_ERR", "LATE_RESP", "EARLY_RESP")
 
 
-def filter_trials(tt, condition, keep_response_errors, keep_noisy_baseline=False,
+def filter_trials(tt, condition, keep_response_errors, keep_noisy_baseline=True,
                   noisy_tag="NOISY_BSL", resp_error_tags=RESP_ERROR_TAGS, *,
-                  subject=None, dataset=None):
+                  subject=None, dataset=None, legacy_noisy_diagnostic=False):
     """Select a task's trials, mirroring ``remove_response_error``.
 
     ``resp_correct`` marks trials with a VALID response, defined as the ABSENCE of
@@ -179,14 +179,19 @@ def filter_trials(tt, condition, keep_response_errors, keep_noisy_baseline=False
         valid response they carry usable signal; only their baseline span is bad,
         and that span is already excluded from the pooled mu/sd baseline
         (:func:`good_baseline_onsets`), so the z-scoring is unaffected. Default
-        False keeps the original behavior (drop ``NOISY_BSL`` entirely).
+        True implements JIA-224. False is allowed only with the explicit
+        ``legacy_noisy_diagnostic=True`` sensitivity-analysis flag; production
+        fits must retain these task trials.
     """
+    from lexical_pipeline.behavior import response_valid_mask
+    if not keep_noisy_baseline and not legacy_noisy_diagnostic:
+        raise ValueError("Task fits must retain NOISY_BSL; legacy drop is diagnostic only")
     from lexical_pipeline.subject_selection import filter_subject_frame
     tt = filter_subject_frame(tt, dataset, subject=subject, condition=condition)
     df = tt[tt["condition"] == condition].copy()
     n0 = len(df)
     acc = df["accuracy"].fillna("")
-    df["resp_correct"] = ~acc.str.contains("|".join(resp_error_tags), regex=True)
+    df["resp_correct"] = response_valid_mask(acc, error_tags=resp_error_tags)
     if not keep_noisy_baseline:
         df = df[~acc.str.contains(noisy_tag, na=False)]
     if not keep_response_errors:
@@ -203,7 +208,10 @@ def filter_trials(tt, condition, keep_response_errors, keep_noisy_baseline=False
 
 def good_baseline_onsets(tt, noisy_tag="NOISY_BSL"):
     """Cue onset samples of non-``NOISY_BSL`` trials (for baseline normalization)."""
-    good = tt[~tt["accuracy"].str.contains(noisy_tag, na=False)]
+    from lexical_pipeline.behavior import clean_baseline_mask
+    if noisy_tag != "NOISY_BSL":
+        raise ValueError("The baseline quality marker is NOISY_BSL")
+    good = tt[clean_baseline_mask(tt["accuracy"])]
     return good["cue_samp"].dropna().astype(int).to_numpy()
 
 

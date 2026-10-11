@@ -217,7 +217,8 @@ def zscore_against_baseline(task_epochs, baseline_epochs, *,
     task_epochs : mne.BaseEpochs
         Task-power epochs to normalize. Modified in-place unless ``copy=True``.
     baseline_epochs : mne.BaseEpochs
-        Baseline-power epochs. Consumed by ``rescale``, which modifies its
+        Pre-Cue baseline-power epochs with resp_annotation metadata. NOISY_BSL
+        references are excluded here; task trials are retained. Consumed by ``rescale``, which modifies its
         argument, so a copy is taken internally -- callers keep theirs intact.
     outlier_removal : bool
         Whether to run :func:`trial_level_outlier_removal` after z-scoring.
@@ -239,6 +240,9 @@ def zscore_against_baseline(task_epochs, baseline_epochs, *,
         ``outlier_removal=False``.
     """
     from ieeg.calc.scaling import rescale
+    from lexical_pipeline.behavior import clean_baseline_epochs
+
+    baseline_epochs = clean_baseline_epochs(baseline_epochs)
 
     if copy:
         task_epochs = task_epochs.copy()
