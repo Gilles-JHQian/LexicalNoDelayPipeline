@@ -1,5 +1,6 @@
 ## 2026-10-11 — JIA-94 optional behavioral subject policy
 
+- Document the cross-workspace NOISY_BSL audit, Decision phase exceptions, and census provenance in `docs/behavioral_filter_audit.md`.
 Added dataset/condition-specific opt-in subject exclusions, legacy-list union,
 policy provenance and frozen-plan checks. Token counts and rERP trial selection
 accept the policy; default cohorts and all trial-quality rules are unchanged.

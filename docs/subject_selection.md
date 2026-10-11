@@ -56,3 +56,5 @@ policy per `task_type` before token counts and accepts `dataset=`; when enabled
 and omitted, dataset identity is loaded from `bids_root/code/dataset.toml`.
 Neither changes CORRECT/NOISY_BSL/response-error semantics. The pre-Cue baseline
 quality rule remains separate.
+
+Audit of existing trial policies: [behavioral_filter_audit.md](behavioral_filter_audit.md).
