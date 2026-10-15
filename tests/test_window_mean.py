@@ -126,3 +126,14 @@ def test_tiny_groups_are_explicit_and_replay_maps_validated():
     with pytest.raises(ValueError, match='mappings'):
         window_mean_permutation(data, np.arange(5.), [0, 0, 1, 1], (0, 4),
                                 n_perm=1, permutation_indices=np.zeros((1, 4), dtype=int))
+
+
+def test_extreme_separation_keeps_small_variance_accurate():
+    data = np.random.default_rng(23).normal(scale=.0001, size=(20, 2, 15))
+    labels = np.arange(20) < 7
+    data[labels] += 10
+    result = window_mean_permutation(data, np.arange(15.), labels, (0, 14),
+                                     n_perm=99, permutation_indices=maps_for(20))
+    means = data.mean(axis=-1)
+    expected = ttest_ind(means[labels], means[~labels], axis=0, equal_var=False).statistic
+    np.testing.assert_allclose(result['statistic'][:, 0], expected, rtol=1e-9)

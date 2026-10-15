@@ -1093,3 +1093,5 @@ imports all of the above — push the kernel before/with them.
   or products change; dataset drivers must use isolated method-tagged outputs.
 - Validate against SciPy Welch, direct/FFT means, frozen mappings, missing/empty
   cases, biphasic effects and a known-null simulation. See docs/window_mean.md.
+- Driver roundtrip testing additionally exposed near-canceling variance moments;
+  use a direct centered fallback and cover extreme-separation accuracy.

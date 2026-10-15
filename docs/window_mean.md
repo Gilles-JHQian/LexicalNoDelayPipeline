@@ -14,6 +14,8 @@ while the distance between first and last support samples is (width-1)/frequency
 The sampled grid must be uniform. No padding, boundary extension or extrapolation
 is used. Temporal transformations are performed once before permutations, with
 float64 cumulative sums. Permutations and channels are processed in bounded chunks.
+Near-canceling sums-of-squares use a direct centered second pass to preserve very
+small within-group variances when groups are strongly separated.
 
 Any missing sample in the requested analysis window excludes that trial/channel
 at all centers, before aggregation. This label-blind complete-window rule ensures
