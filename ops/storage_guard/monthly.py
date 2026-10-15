@@ -20,6 +20,10 @@ from pathlib import Path
 from . import core
 
 
+STAGING_CLEANUP_ATTEMPTS = 10
+STAGING_CLEANUP_DELAY_SECONDS = 1.0
+
+
 def emit(**record):
     print(json.dumps(record, sort_keys=True), flush=True)
 
@@ -46,18 +50,60 @@ def check_source(source, entries):
 
 
 def remove_empty_staging(path):
-    """Remove only empty directories; tolerate bounded NFS unlink visibility lag."""
-    for current, _, files in os.walk(path, topdown=False):
-        if files:
-            raise core.GuardError(f"unexpected unpromoted staging files: {current}")
-        for attempt in range(5):
+    """Remove only empty directories, retrying stale listings for at most 9 s.
+
+    A fresh bottom-up walk is required after each wait: NFS may briefly list a
+    file already unlinked by a copy worker. Never unlink a listed file or follow
+    a symlink. Persistent residue prevents snapshot publication.
+    """
+    path = Path(path)
+
+    def walk_error(exc):
+        # os.walk otherwise suppresses permission and I/O errors.
+        raise exc
+
+    for attempt in range(1, STAGING_CLEANUP_ATTEMPTS + 1):
+        if path.is_symlink():
+            raise core.GuardError(f"unexpected staging symlink: {path}")
+        if not os.path.lexists(path):
+            return
+        if not path.is_dir():
+            raise core.GuardError(f"staging root is not a directory: {path}")
+        pending = []
+        for current, directories, files in os.walk(
+            path, topdown=False, followlinks=False, onerror=walk_error
+        ):
+            current = Path(current)
+            core._assert_no_symlink_ancestors(path, current.relative_to(path))
+            for name in sorted(directories + files):
+                child = current / name
+                if child.is_symlink():
+                    raise core.GuardError(f"unexpected staging symlink: {child}")
+            if files:
+                pending.append({"directory": str(current), "files": sorted(files)})
+                continue
             try:
                 os.rmdir(current)
-                break
+            except FileNotFoundError:
+                # A directory already removed during cleanup needs no action.
+                continue
             except OSError as exc:
-                if exc.errno != errno.ENOTEMPTY or attempt == 4:
+                if exc.errno != errno.ENOTEMPTY:
                     raise
-                time.sleep(0.2)
+                pending.append({"directory": str(current), "errno": "ENOTEMPTY"})
+        if not os.path.lexists(path):
+            if attempt > 1:
+                emit(event="staging-cleanup-complete", path=str(path), attempts=attempt)
+            return
+        if attempt == STAGING_CLEANUP_ATTEMPTS:
+            raise core.GuardError(
+                f"unexpected unpromoted staging files or nonempty directories after {attempt} attempts: "
+                + json.dumps(pending, sort_keys=True)
+            )
+        emit(event="staging-cleanup-retry", path=str(path), attempt=attempt,
+             max_attempts=STAGING_CLEANUP_ATTEMPTS,
+             delay_seconds=STAGING_CLEANUP_DELAY_SECONDS, pending=pending)
+        time.sleep(STAGING_CLEANUP_DELAY_SECONDS)
 
 
 def load_config(path):

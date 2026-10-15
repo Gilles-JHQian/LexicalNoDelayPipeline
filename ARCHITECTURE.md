@@ -1037,6 +1037,13 @@ snapshots remain intact on source deletion. Atomic directory publication plus
 per-root VERIFIED.json and aggregate SUCCESS.json define completion, not Slurm
 COMPLETED alone. Original source metadata is separate from payload timestamps.
 
+Before monthly snapshot publication, staging cleanup retries a fresh bottom-up
+directory inventory up to 10 times, one second apart. It only removes empty
+directories: transient file listings and ENOTEMPTY may settle, while persistent
+residue blocks publication with filenames in diagnostics. Symlinks and other
+I/O errors fail immediately. Copy/hash primitives and snapshot certificates are
+unchanged; deploy cleanup fixes in a new frozen release (JIA-213/235).
+
 `run_monthly.sh` runs a checksummed frozen release with stock Python 3.11+.
 `monthly.scrontab.in` requests native controller scheduling at 00:00 on day 9;
 resources are 2 CPUs / 8 GB / 72 h on common. Monthly runtime uses flock and
