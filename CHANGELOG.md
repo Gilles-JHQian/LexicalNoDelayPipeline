@@ -1084,3 +1084,12 @@ imports all of the above — push the kernel before/with them.
 - The two driver repos (`Lexical_NoDelay_Code`, UP `uniqueness_point`) call the new
   `lexicon.token_sets` and `word_nonword_kernels` — push this kernel before/with them
   so the imports resolve on GitHub.
+## 2026-10-15 — JIA-235 whole/sliding mean permutation tests
+
+- Branch `feat/jia235-window-mean`: add reusable temporal means, equal-weight
+  token aggregation, unequal-n two-sided Welch permutations and sliding max-|t|.
+- Retain mappings, nulls, support and valid-unit counts; serialize directional
+  HGA selection fields with explicit whole/sliding schemas. No legacy defaults
+  or products change; dataset drivers must use isolated method-tagged outputs.
+- Validate against SciPy Welch, direct/FFT means, frozen mappings, missing/empty
+  cases, biphasic effects and a known-null simulation. See docs/window_mean.md.

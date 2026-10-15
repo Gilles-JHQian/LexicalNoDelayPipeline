@@ -1,3 +1,12 @@
+## 2026-10-15 — JIA-235 temporal mean permutation inference
+
+`stats.window_mean` composes existing window and permutation primitives with
+token/unit aggregation, batched unequal-n Welch inference and two-sided max-|t|
+over sliding centers. `stats.window_mean_io` writes compatible directional HGA
+selection fields plus complete mappings/null/QC audit. Dataset policy and paths
+remain driver-owned. Existing time-perm defaults do not change. See
+`docs/window_mean.md` for support, missingness and multiplicity contracts.
+
 ## 2026-10-11 — JIA-227 window-response primitives
 
 Add stats.window_response for finite whole-window trial means, subject t summaries
