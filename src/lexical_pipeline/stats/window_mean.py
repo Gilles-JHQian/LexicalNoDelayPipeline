@@ -79,7 +79,17 @@ def _welch(membership, values, finite, squared, min_units):
         square = weights @ squared
         with np.errstate(divide='ignore', invalid='ignore'):
             mean = total / count
-            variance = np.maximum(square - total * mean, 0) / (count - 1)
+            residual = np.maximum(square - total * mean, 0)
+        unstable = (count >= 2) & (residual <= 1e-6 * np.abs(square))
+        for row in np.flatnonzero(unstable.any(axis=1)):
+            features = np.flatnonzero(unstable[row])
+            members = weights[row] > 0
+            selected = values[members][:, features]
+            supported = finite[members][:, features] > 0
+            residual[row, features] = np.where(
+                supported, (selected - mean[row, features]) ** 2, 0).sum(axis=0)
+        with np.errstate(divide='ignore', invalid='ignore'):
+            variance = residual / (count - 1)
         summaries.append((count, mean, variance))
     count_positive, mean_positive, variance_positive = summaries[0]
     count_negative, mean_negative, variance_negative = summaries[1]
