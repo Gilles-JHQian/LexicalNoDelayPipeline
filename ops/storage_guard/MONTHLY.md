@@ -63,6 +63,14 @@ Sources: [DCC storage](https://dcc.duke.edu/storage/),
 - A complete root is atomically renamed into place after verification. Its
   manifest is stored in both home and the payload. Each root is independent:
   failure in one does not stop the other roots being attempted.
+- Before publication, empty staging directories are removed with at most 10
+  fresh bottom-up scans, one second apart (at most nine seconds waiting).
+  Transient file listings and `rmdir(ENOTEMPTY)` are retried; retry logs include
+  the observed filenames or syscall error. Files are never unlinked by cleanup.
+  Persistent residue fails with its names intact; symlinks and permission/I/O
+  errors fail immediately. A `.nfs*` name is not permission to delete it. Failed
+  snapshots remain partial and require review. Deploy this change as a new
+  frozen release; never modify a release already used by a recorded backup.
 - Source removals relative to the previous manifest are recorded in
   `removed-since-previous.json`; prior snapshots retain those files. The new
   snapshot is preserved, but the aggregate job exits **3** to flag inspection.

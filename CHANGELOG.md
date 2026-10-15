@@ -1,3 +1,11 @@
+## 2026-10-15 — JIA-213/235 bounded staging cleanup retries
+
+Retry fresh staging directory listings for transient NFS visibility after file
+promotion, with at most 10 attempts one second apart. Cleanup only removes empty
+directories; persistent files remain untouched and named in errors. Symlinks and
+permission/I/O failures stop publication. Existing copy/hash verification and
+frozen checkpoint releases are unchanged. See ops/storage_guard/MONTHLY.md.
+
 ## 2026-10-15 — JIA-213/235 verified checkpoint restore
 
 Add a separate verified-snapshot restore command using the established storage
