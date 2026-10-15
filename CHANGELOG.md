@@ -1,3 +1,11 @@
+## 2026-10-15 — JIA-213/235 verified checkpoint restore
+
+Add a separate verified-snapshot restore command using the established storage
+guard. It defaults to read-only planning, stages and hashes complete trees,
+quarantines the original root (including extra files), and publishes through
+no-replace rename or a quiescent NFS reservation with rollback evidence. Existing missing-only incident recovery is
+unchanged. See ops/storage_guard/RESTORE.md for scope and metadata limitations.
+
 ## 2026-10-11 — JIA-227 window-response primitives
 
 Add stats.window_response for finite whole-window trial means, subject t summaries

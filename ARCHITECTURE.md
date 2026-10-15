@@ -1060,3 +1060,15 @@ preserve requested order and allow resuming one of several windows sharing an
 epoch. It performs no realignment or inference; dataset presets belong to the
 driver. Existing HGA numerical functions and defaults are unchanged.
 See `docs/phase_windows.md`.
+
+
+## JIA-213/235 checkpoint rollback
+
+`ops.storage_guard.restore` consumes certified monthly snapshots without changing
+the incident recovery CLI. Fresh destinations support isolated recovery drills;
+replacement requires an explicit canonical original-root pin. Complete staged
+trees are hash-verified before original-root quarantine and final audit.
+Publication uses kernel no-replace rename when available, with an exclusive
+directory-reservation fallback for NFS that requires quiescent writers/readers. The original tree, including files absent from the checkpoint,
+remains recoverable in quarantine. Writers must stay stopped during restore;
+this is not a multi-root filesystem transaction. See ops/storage_guard/RESTORE.md.
