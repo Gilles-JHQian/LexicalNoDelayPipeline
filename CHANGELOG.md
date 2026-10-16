@@ -1,3 +1,11 @@
+## 2026-10-15 — JIA-213 share fixed temporal trial support
+
+Extract `apply_temporal_trial_support` from temporal inference for reuse when
+writing selected epochs or plotting traces. Formal-window excluded cells remain
+missing throughout the axis; a missing outside sample in a retained trial masks
+that whole channel/sample. Inference reuses the helper with unchanged behavior.
+See docs/temporal_cluster.md.
+
 ## 2026-10-15 — JIA-213 preserve historical normalization support
 
 Add `zscore_preserving_support` for repairing existing normalized products

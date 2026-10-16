@@ -121,6 +121,25 @@ def _scale_trials(selected, supported):
     return np.where(supported, scaled, np.nan), scale, np.where(half, 2., 1.), invalid
 
 
+def apply_temporal_trial_support(data, trial_valid):
+    """Copy trial/channel/time samples onto fixed formal-window trial support.
+
+    ``trial_valid`` is a boolean trial/channel mask determined from complete
+    finite formal-window samples (for example the inference result's mask).
+    Excluded trial/channel cells remain NaN throughout the supplied time axis.
+    If any retained trial is nonfinite at a channel/time sample, all trials at
+    that channel/time become NaN; changing outside support cannot change weights.
+    No labels, balancing, interpolation or value scaling are used.
+    """
+    values = np.asarray(data, dtype=float)
+    valid = np.asarray(trial_valid)
+    if values.ndim != 3 or valid.shape != values.shape[:2] or valid.dtype.kind != 'b':
+        raise ValueError('Expected trial/channel/time data and boolean trial/channel support')
+    finite = np.isfinite(values)
+    complete = np.all(~valid[..., None] | finite, axis=0)
+    return np.where(valid[..., None] & finite & complete[None], values, np.nan)
+
+
 def temporal_cluster_permutation(data, times, labels, window, *, unit_ids=None,
                                  blocks=None, n_perm=5000, min_units=2, alpha=.05,
                                  cluster_forming_alpha=.05, extent_alpha=None,
@@ -157,11 +176,8 @@ def temporal_cluster_permutation(data, times, labels, window, *, unit_ids=None,
         raise ValueError('Temporal clusters require uniformly sampled times')
     trial_valid = counts == len(indices)
     sample_indices = np.arange(len(t)) if descriptive_extent else indices
-    selected = x[..., sample_indices]
-    supported = trial_valid[..., None] & np.isfinite(selected)
-    # Missing outside samples invalidate the channel/sample, never reweight units.
-    complete = np.all(~trial_valid[..., None] | np.isfinite(selected), axis=0)
-    supported &= complete[None]
+    selected = apply_temporal_trial_support(x[..., sample_indices], trial_valid)
+    supported = np.isfinite(selected)
     scaled, scale, scale_factor, numerical_invalid = _scale_trials(selected, supported)
     if len(x):
         values, unit_labels, units, inverse, unit_blocks = aggregate_units(scaled, y, unit_ids, blocks)

@@ -18,6 +18,17 @@ anywhere in the formal window excludes that trial-channel throughout the test,
 before any labels or permutations are used. No balancing, duplication,
 resampling, or imputation occurs. Counts remain unequal when the data are unequal.
 
+`apply_temporal_trial_support(data, trial_valid)` is the public sample-space
+adapter shared by inference, selected-epoch writers and figures. It returns a
+copy of trial × channel × time values, masks every excluded trial/channel over
+the whole supplied axis, and masks an entire channel/time point if any retained
+trial is nonfinite there. It requires a boolean trial × channel mask, normally
+`result['trial_valid']`; it does not infer a new population, read labels, scale
+values or modify its inputs. Apply it before group selection and averaging so
+partly missing trials cannot re-enter plotted traces outside their missing
+points. It preserves the original formal-window population at outside points;
+this is not a new inference window or a claim of outside significance.
+
 Without unit IDs, trials are independent units. With IDs, the existing
 `window_mean.aggregate_units` averages the eligible repetitions of each unit,
 then assigns equal weight to units. Every unit must have exactly one label and
