@@ -1,3 +1,12 @@
+## 2026-10-15 — JIA-213 shared temporal sample support
+
+`stats.temporal_cluster.apply_temporal_trial_support` owns the fixed trial/channel
+and complete outside-sample masking shared by inference, dataset selected-epoch
+writers and visualization. It accepts the audited boolean formal trial support
+and returns masked sample values without changing identity or labels. Drivers
+and figures must call it before selecting groups or averaging; validators may
+rebuild the rule independently. See docs/temporal_cluster.md.
+
 ## 2026-10-15 — JIA-213 repair without historical support migration
 
 `stats.hga.zscore_preserving_support` owns the reusable numerical repair gate
