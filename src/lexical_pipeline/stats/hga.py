@@ -368,3 +368,114 @@ def zscore_against_baseline(task_epochs, baseline_epochs, *,
             task_epochs, before, original_names=original_names, outlier=outlier,
             baseline=baseline_qc, legacy_mask=mask, invalid_baseline=~valid)
     return task_epochs, mask
+
+
+PRESERVE_SUPPORT_POLICY = 'hga-normalization-preserve-support-v1'
+
+
+def zscore_preserving_support(task_epochs, baseline_epochs, canonical_epochs, *,
+                              canonical_sha256):
+    """Validate normalization and repair pathology without changing old policy.
+
+    Return ``(candidate, qc)``; all three inputs are protected. The candidate
+    retains canonical values and missing support. Only an invalid baseline
+    channel or a canonical infinity becomes newly NaN. Common finite values
+    must agree exactly at the historical float32 serialization boundary.
+
+    Ordinary MAD thresholds are never applied. A label-blind, zero-MAD/nonzero
+    deviation still present in canonical support requires review and raises
+    ValueError; historical outlier policy cannot be inferred from missingness.
+    The caller supplies the verified canonical file SHA256 for provenance.
+    """
+    if (not isinstance(canonical_sha256, str) or len(canonical_sha256) != 64 or
+            any(c not in '0123456789abcdef' for c in canonical_sha256)):
+        raise ValueError('A verified lowercase canonical SHA256 is required')
+    raw, _, raw_qc = zscore_against_baseline(
+        task_epochs, baseline_epochs, copy=True, outlier_removal=False,
+        return_qc=True)
+    candidate = canonical_epochs.copy().pick('data')
+    a, b = raw.get_data(copy=False), candidate.get_data(copy=False)
+    metadata_equal = (raw.metadata is None and candidate.metadata is None) or (
+        raw.metadata is not None and candidate.metadata is not None and
+        raw.metadata.equals(candidate.metadata))
+    identity = dict(
+        shape=a.shape == b.shape, channel_names=raw.ch_names == candidate.ch_names,
+        channel_types=raw.get_channel_types() == candidate.get_channel_types(),
+        bad_channels=raw.info['bads'] == candidate.info['bads'],
+        times=np.array_equal(raw.times, candidate.times),
+        events=np.array_equal(raw.events, candidate.events),
+        selection=np.array_equal(raw.selection, candidate.selection),
+        event_id=raw.event_id == candidate.event_id,
+        drop_log=raw.drop_log == candidate.drop_log, metadata=bool(metadata_equal))
+    if not all(identity.values()):
+        raise ValueError('Task/canonical epoch identity mismatch: ' +
+                         ', '.join(k for k, valid in identity.items() if not valid))
+
+    canonical_finite = np.isfinite(b)
+    canonical_nan = np.isnan(b)
+    canonical_inf = np.isinf(b)
+    invalid_baseline = ~np.asarray(raw_qc['baseline']['valid_channel'], dtype=bool)
+    if np.any(~np.isfinite(a) & canonical_finite & ~invalid_baseline[None, :, None]):
+        raise ValueError('New nonfinite task normalization outside invalid baseline requires review')
+    common = np.isfinite(a) & canonical_finite
+    with np.errstate(over='ignore', invalid='ignore'):
+        left, right = a[common].astype(np.float32), b[common].astype(np.float32)
+    if (not np.isfinite(left).all() or not np.isfinite(right).all() or
+            not np.array_equal(left, right)):
+        raise ValueError('Common finite normalized values differ from canonical float32 values')
+
+    # This gate is independent of condition labels and ordinary 10/8 thresholds.
+    # It identifies a possible degenerate-spread artifact, not its historical
+    # policy or a proven bug in the canonical producer.
+    mad0 = {}
+    suspect = np.zeros(a.shape[:2], dtype=bool)
+    with warnings.catch_warnings(), np.errstate(invalid='ignore'):
+        warnings.filterwarnings('ignore', message='All-NaN slice encountered', category=RuntimeWarning)
+        warnings.filterwarnings('ignore', message='Mean of empty slice', category=RuntimeWarning)
+        statistics = {'transient': np.nanmax(np.abs(a), axis=2),
+                      'sustained': np.nanmean(a, axis=2)}
+        for name, stat in statistics.items():
+            median = np.nanmedian(stat, axis=0)
+            deviation = np.abs(stat - median)
+            mad = np.nanmedian(deviation, axis=0)
+            flagged = (mad == 0) & (deviation > 0)
+            suspect |= flagged
+            mad0[name] = dict(median=median, mad=mad,
+                             zero_mad_deviation_mask=flagged)
+    retained_suspect = suspect & canonical_finite.any(axis=2)
+    if retained_suspect.any():
+        locations = np.argwhere(retained_suspect).tolist()
+        raise ValueError('MAD0 deviation retained by canonical requires historical-policy review: '
+                         f'{len(locations)} trial/channel cells; first indices {locations[:10]}')
+
+    canonical_array_sha = _array_sha256(b)
+    canonical_support_sha = _array_sha256(canonical_finite)
+    b[canonical_inf] = np.nan
+    b[:, invalid_baseline, :] = np.nan
+    output_finite = np.isfinite(b)
+    axes = _epoch_axes(candidate, canonical_epochs.ch_names)
+    qc = dict(qc_version=QC_VERSION, operation='zscore_preserving_support',
+        normalization_policy_version=PRESERVE_SUPPORT_POLICY,
+        shape=b.shape, axes=axes, identity_checks=identity,
+        raw_normalization=raw_qc,
+        canonical_support=dict(source_sha256=canonical_sha256,
+            array_sha256=canonical_array_sha, finite_support_sha256=canonical_support_sha,
+            finite_cell_n=canonical_finite.sum(axis=2),
+            nan_sample_n=int(canonical_nan.sum()), inf_sample_n=int(canonical_inf.sum()),
+            historical_reason='Existing canonical support; historical exclusion rule is not inferred',
+            existing_support_preserved=True, restored_nan_sample_n=0),
+        repairs=dict(invalid_baseline_channels=invalid_baseline,
+            canonical_inf_indices=np.argwhere(canonical_inf),
+            newly_nan_from_invalid_baseline_n=int((canonical_finite & invalid_baseline[None, :, None]).sum()),
+            canonical_inf_to_nan_n=int(canonical_inf.sum()),
+            ordinary_outlier_policy_applied=False),
+        mad0_review_gate=dict(status='PASS', action='review_only_no_mask_application',
+            statistics=mad0, retained_suspect_cell_n=0,
+            already_excluded_suspect_cell_n=int((suspect & ~canonical_finite.any(axis=2)).sum())),
+        support=dict(input_cell_finite_n=canonical_finite.sum(axis=2),
+            output_cell_finite_n=output_finite.sum(axis=2),
+            output_finite_n=output_finite.sum(axis=0)),
+        fingerprints=dict(input_array_sha256=canonical_array_sha,
+            output_array_sha256=_array_sha256(b), axes_sha256=_axes_sha256(axes),
+            output_finite_support_sha256=_array_sha256(output_finite)))
+    return candidate, _json_values(qc)

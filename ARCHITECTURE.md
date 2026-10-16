@@ -1,3 +1,13 @@
+## 2026-10-15 — JIA-213 repair without historical support migration
+
+`stats.hga.zscore_preserving_support` owns the reusable numerical repair gate
+for existing canonical normalized epochs. It verifies identity and baseline
+normalization, preserves historical samples/support, and records only allowed
+baseline/infinity repairs; retained MAD0 deviations require review. Drivers own
+verified source file hashes, serialization and selecting canonical or staged
+files. The kernel never infers historical outlier policy from NaNs and writes
+no files. See docs/hga_qc.md.
+
 ## 2026-10-15 — JIA-213 temporal inference and normalization provenance
 
 `stats.temporal_cluster` owns reusable fixed-support temporal cluster-size

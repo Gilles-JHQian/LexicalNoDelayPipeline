@@ -1,3 +1,13 @@
+## 2026-10-15 — JIA-213 preserve historical normalization support
+
+Add `zscore_preserving_support` for repairing existing normalized products
+without migrating their historical outlier policy. It preserves canonical
+values/NaNs after strict identity and float32 value checks; only invalid
+baseline channels and canonical infinities become newly NaN. Retained MAD0
+deviations require review rather than silently applying a different detector.
+QC separates raw normalization, historical source support and actual repairs.
+See docs/hga_qc.md. Existing normalization defaults are unchanged.
+
 ## 2026-10-15 — JIA-213 replayable temporal inference and HGA QC
 
 Add a shared two-sided, unequal-n temporal cluster-size test with fixed

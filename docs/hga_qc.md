@@ -1,5 +1,53 @@
 # HGA normalization and QC contract (JIA-213)
 
+## Repairing existing normalized products without migrating outlier policy
+
+```python
+candidate, qc = zscore_preserving_support(
+    power, precue, canonical, canonical_sha256=verified_source_sha256)
+```
+
+This explicit repair API uses policy `hga-normalization-preserve-support-v1`.
+It copies all inputs. It computes the established baseline normalization without
+ordinary outlier removal, verifies task/canonical channel names/types/bads,
+times, events, selection, event IDs, drop log and metadata, then requires exact
+agreement of common finite values after float32 conversion. Float32 overflow
+cannot count as agreement. Other nonessential MNE `Info` serialization details
+are not required to be identical.
+
+The candidate starts from a copy of canonical values, retaining historical
+float32 samples and every existing NaN. Only invalid-baseline channels and
+canonical infinities become newly NaN. Newly nonfinite task values outside an
+invalid baseline require review. No ordinary MAD10/8 screen is applied, and
+missingness is never used to infer which historical outlier rule ran.
+
+A separate label-blind check inspects zero MAD with a nonzero deviation in the
+full regular normalized task, using transient max-absolute and sustained mean
+statistics. If a suspect cell still has any finite canonical support, the API
+raises `ValueError` for historical-policy review. This check neither labels the
+historical product a proven bug nor applies a new exclusion. Already excluded
+suspect cells and genuinely flat channels remain unchanged.
+
+The returned strict-JSON QC identifies this operation and policy. Its
+`raw_normalization` holds the existing full baseline/input QC, with outlier
+removal disabled. `canonical_support` binds the supplied file SHA256, canonical
+array/support hashes and counts, `existing_support_preserved=True`, and
+`restored_nan_sample_n=0`. `repairs` records invalid baseline channels,
+canonical-infinity sample indices and counts, and explicitly states
+`ordinary_outlier_policy_applied=False`. `mad0_review_gate` records each
+statistic, its zero-MAD deviation mask, and the number of suspects already
+excluded by canonical support. Top-level `fingerprints` and `support` describe
+the candidate; they must not be confused with the raw normalization inside QC.
+
+This distinction is necessary for historical files: one inspected UP example
+exactly reproduced a global trial-IQR plus 15-SD screen, while pre-repair and
+repaired MAD10/8 agreed with each other but changed that older support. Such a
+policy migration is not a normalization bug fix. Drivers retain original
+canonical file bytes whenever the serialized candidate is equivalent, and
+must preserve a separately staged source for actual repairs.
+
+## Existing normalization and outlier APIs
+
 `lexical_pipeline.stats.hga` retains its default call/return forms:
 
 ```python
