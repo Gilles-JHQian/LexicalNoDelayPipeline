@@ -1,3 +1,18 @@
+## 2026-10-15 — JIA-213 replayable temporal inference and HGA QC
+
+Add a shared two-sided, unequal-n temporal cluster-size test with fixed
+label-blind support, recorded Monte Carlo maps, inclusive row-symmetric point
+ranks and plus-one cluster p values. Same-sign clusters exclude background;
+invalid draws remain conservative, and descriptive extent cannot alter formal
+selection. Numerical centering preserves high-offset contrasts. Directional H5
+views retain the five legacy root datasets and link a complete separate audit.
+
+HGA normalization now checks channel identity and invalid baseline support;
+zero-MAD outliers retain only exact median values. Opt-in strict-JSON QC records
+support, reasons and baseline/input/output fingerprints while preserving default
+returns and valid baseline scaling. Historical cluster wrappers remain intact.
+See docs/hga_qc.md, docs/temporal_cluster.md and docs/temporal_cluster_io.md.
+
 ## 2026-10-15 — JIA-213/235 bounded staging cleanup retries
 
 Retry fresh staging directory listings for transient NFS visibility after file

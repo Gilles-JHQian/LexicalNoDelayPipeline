@@ -5,7 +5,10 @@ diff_* contrast scripts): trial-level outlier removal, and the window-restricted
 permutation-cluster + embed/grow-extent routine that those scripts used to
 duplicate inline.
 """
+import hashlib
+import json
 import logging
+import warnings
 
 import numpy as np
 from ieeg.calc.stats import time_perm_cluster
@@ -17,73 +20,154 @@ from ieeg.calc.stats import time_perm_cluster
 MAD_TO_SIGMA = 1.4826
 
 
+QC_VERSION = "hga_qc_v1"
+_QC_REASONS = {
+    "input_nonfinite": 1,
+    "input_no_finite_support": 2,
+    "invalid_baseline": 4,
+    "transient_outlier": 8,
+    "sustained_outlier": 16,
+    "detection_window_all_nan": 32,
+}
+
+
+def _json_values(value):
+    """Convert numerical diagnostics to strict JSON (undefined numbers = null)."""
+    if isinstance(value, np.ndarray):
+        return _json_values(value.tolist())
+    if isinstance(value, np.generic):
+        return _json_values(value.item())
+    if isinstance(value, float) and not np.isfinite(value):
+        return None
+    if isinstance(value, dict):
+        return {str(k): _json_values(v) for k, v in value.items()}
+    if isinstance(value, (tuple, list)):
+        return [_json_values(v) for v in value]
+    return value
+
+
+def _array_sha256(data):
+    """Versioned, shape/dtype-aware little-endian bytes; canonical NaN payloads."""
+    data = np.array(data, dtype=data.dtype.newbyteorder('<'), order='C', copy=True)
+    if np.issubdtype(data.dtype, np.floating):
+        data[np.isnan(data)] = np.nan
+    header = json.dumps({'version': 1, 'shape': list(data.shape),
+                         'dtype': data.dtype.str}, sort_keys=True).encode()
+    return hashlib.sha256(header + b'\0' + data.tobytes()).hexdigest()
+
+
+def _epoch_axes(epochs, original_names=None):
+    names = list(epochs.ch_names)
+    original_names = names if original_names is None else original_names
+    return _json_values({
+        'channel_names': names, 'original_channel_names': original_names,
+        'picked_channel_indices': [original_names.index(n) for n in names],
+        'times_s': epochs.times, 'selection': epochs.selection,
+        'events': epochs.events, 'event_id': epochs.event_id,
+    })
+
+
+def _axes_sha256(axes):
+    return hashlib.sha256(json.dumps(axes, sort_keys=True, separators=(',', ':'),
+                                     allow_nan=False).encode()).hexdigest()
+
+
+def _input_qc(data):
+    finite = np.isfinite(data)
+    counts = finite.sum(axis=2)
+    reasons = np.zeros(data.shape[:2], dtype=np.uint8)
+    reasons[counts < data.shape[2]] |= _QC_REASONS['input_nonfinite']
+    reasons[counts == 0] |= _QC_REASONS['input_no_finite_support']
+    return counts, reasons, _array_sha256(data)
+
+
+def _finish_qc(epochs, input_qc, *, original_names, outlier, baseline=None,
+               legacy_mask=None, invalid_baseline=None):
+    data = epochs.get_data(copy=False)
+    counts, reasons, input_sha = input_qc
+    if invalid_baseline is not None:
+        reasons[:, invalid_baseline] |= _QC_REASONS['invalid_baseline']
+    reasons[outlier['transient_mask']] |= _QC_REASONS['transient_outlier']
+    reasons[outlier['sustained_mask']] |= _QC_REASONS['sustained_outlier']
+    reasons[outlier['window_all_nan_mask']] |= _QC_REASONS['detection_window_all_nan']
+    axes = _epoch_axes(epochs, original_names)
+    finite = np.isfinite(data)
+    return _json_values({
+        'qc_version': QC_VERSION,
+        'operation': ('zscore_against_baseline' if baseline is not None
+                      else 'trial_level_outlier_removal'),
+        'algorithm_version': 'pooled_ddof1_mad_zero_deviation_v1',
+        'shape': data.shape, 'axes': axes,
+        'fingerprints': {'input_array_sha256': input_sha,
+                         'output_array_sha256': _array_sha256(data),
+                         'axes_sha256': _axes_sha256(axes),
+                         'output_finite_support_sha256': _array_sha256(finite)},
+        'support': {'input_cell_finite_n': counts,
+                    'output_cell_finite_n': finite.sum(axis=2),
+                    'output_finite_n': finite.sum(axis=0)},
+        'new_outlier_mask': outlier['transient_mask'] | outlier['sustained_mask'],
+        'legacy_return_mask': legacy_mask, 'reason_bits': reasons,
+        'reason_definitions': _QC_REASONS, 'outlier': outlier,
+        'baseline': baseline,
+    })
+
+
+def _outlier_decisions(data, thresh, sustained_thresh):
+    """One detector for standalone, full-epoch and cropped normalization paths."""
+    def robust(stat, threshold):
+        median = np.nanmedian(stat, axis=0)
+        deviation = np.abs(stat - median)
+        mad = np.nanmedian(deviation, axis=0) * MAD_TO_SIGMA
+        with np.errstate(divide='ignore', invalid='ignore'):
+            z = deviation / mad
+        # A zero spread only excuses values exactly at the median. An isolated
+        # deviation is still an outlier; a genuinely flat channel flags nothing.
+        z = np.where((mad == 0) & (deviation == 0), 0., z)
+        return z > threshold, {'median': median, 'scaled_mad': mad,
+                               'finite_trial_n': np.isfinite(stat).sum(axis=0)}
+
+    # Empty cells are retained as missing support, never imputed. Suppress only
+    # the expected NumPy empty-slice diagnostic; the QC records those cells.
+    with warnings.catch_warnings(), np.errstate(invalid='ignore'):
+        warnings.filterwarnings('ignore', message='All-NaN slice encountered', category=RuntimeWarning)
+        warnings.filterwarnings('ignore', message='Mean of empty slice', category=RuntimeWarning)
+        transient, transient_stats = robust(np.nanmax(np.abs(data), axis=2), thresh)
+        sustained, sustained_stats = robust(np.nanmean(data, axis=2), sustained_thresh)
+    return {'enabled': True, 'thresh': thresh, 'sustained_thresh': sustained_thresh,
+            'mad_scale': MAD_TO_SIGMA, 'requested_window_s': None,
+            'time_indices': np.arange(data.shape[2]),
+            'transient_mask': transient, 'sustained_mask': sustained,
+            'window_all_nan_mask': np.isnan(data).all(axis=2),
+            'transient': transient_stats, 'sustained': sustained_stats}
+
+
 def trial_level_outlier_removal(epochs, thresh=10.0, sustained_thresh=8.0,
-                                copy=False):
-    """Robust per-channel outlier removal (median / MAD), in-place to NaN.
+                                copy=False, *, return_qc=False):
+    """Set whole trial/channel cells to NaN using max-abs and mean robust z.
 
-    For each channel *independently*, a trial-channel cell is flagged when its
-    activity lies a robust-z beyond threshold from that channel's across-trial
-    distribution, and the whole cell (all time points of that trial on that
-    channel) is set to NaN. Robust-z is ``|x - median| / (MAD_TO_SIGMA * MAD)``,
-    so the spread is estimated from the median absolute deviation and a handful
-    of extreme cells cannot inflate it and mask themselves. Two complementary
-    per-trial statistics are screened:
+    Each statistic is compared across trials separately per channel using
+    ``abs(stat - median) / (1.4826 * MAD)``. With zero MAD, exact median values
+    have robust z=0 and nonzero deviations have robust z=infinity. True flat
+    channels therefore survive while isolated extremes are removed.
 
-    * ``transient`` -- max ``|value|`` over time (brief spikes / electrical
-      artifacts), thresholded at ``thresh``;
-    * ``sustained`` -- mean value over time (whole-trial elevation / drift),
-      thresholded at ``sustained_thresh``.
-
-    This replaces the previous approach, which (a) took a trial mean across *all*
-    channels -- diluting any channel-local artifact across the array so it never
-    tripped a global fence -- and (b) leaned on a non-robust 15-SD
-    ``outliers_to_nan`` whose SD was itself inflated by the outliers. It is
-    intended to run on z-scored epochs, where channels are on a comparable scale.
-    Thresholds are deliberately high: the aim is to catch genuinely pathological
-    cells (many robust-SDs out) while acting as a near-no-op on clean data, so it
-    does not trim normal heavy-tailed variation and inflate downstream variance.
-
-    Parameters
-    ----------
-    epochs : mne.BaseEpochs
-        Epochs to clean. Modified in-place unless ``copy=True``.
-    thresh : float
-        Robust-z threshold for the transient (max-over-time) statistic.
-    sustained_thresh : float
-        Robust-z threshold for the sustained (mean-over-time) statistic.
-    copy : bool
-        If True, operate on a copy.
-
-    Returns
-    -------
-    mne.BaseEpochs
-        The cleaned epochs (same object if ``copy=False``).
+    The default return is the cleaned Epochs, modified in place unless copy=True.
+    With return_qc=True, return ``(epochs, qc)``; qc is strict JSON-compatible
+    provenance including input/output support, reasons and identities. See
+    ``docs/hga_qc.md``. No trials or channels are dropped by this function.
     """
     if copy:
         epochs = epochs.copy()
-    data = epochs.get_data(copy=False)  # (n_trials, n_channels, n_times) view
-
-    def _robust_z(stat):  # stat: (n_trials, n_channels) -> per-channel robust-z
-        median = np.nanmedian(stat, axis=0)
-        mad = np.nanmedian(np.abs(stat - median), axis=0) * MAD_TO_SIGMA
-        # A flat/dead channel (MAD == 0) yields inf/nan; guard so it flags nothing.
-        mad = np.where(mad == 0, np.nan, mad)
-        return np.abs(stat - median) / mad
-
-    transient = _robust_z(np.nanmax(np.abs(data), axis=2)) > thresh
-    sustained = _robust_z(np.nanmean(data, axis=2)) > sustained_thresh
-    bad = transient | sustained  # (n_trials, n_channels)
-
-    n_bad = int(np.count_nonzero(bad))
-    if n_bad:
-        logging.info(
-            f"  Robust per-channel outliers: NaN {n_bad}/{bad.size} "
-            f"trial-channel cells ({100 * n_bad / bad.size:.2f}%); "
-            f"transient>{thresh}, sustained>{sustained_thresh}"
-        )
-        # bad is (n_trials, n_channels); indexing the first two axes selects
-        # whole time series, so the assignment NaNs every time point of each cell.
+    data = epochs.get_data(copy=False)
+    before = _input_qc(data) if return_qc else None
+    outlier = _outlier_decisions(data, thresh, sustained_thresh)
+    bad = outlier['transient_mask'] | outlier['sustained_mask']
+    if bad.any():
+        logging.info('Robust per-channel outliers: NaN %d/%d trial-channel cells',
+                     int(bad.sum()), bad.size)
         data[bad] = np.nan
+    if return_qc:
+        return epochs, _finish_qc(epochs, before, original_names=epochs.ch_names,
+                                  outlier=outlier)
     return epochs
 
 
@@ -186,93 +270,101 @@ def windowed_cluster_with_extent(
 
 def zscore_against_baseline(task_epochs, baseline_epochs, *,
                             outlier_removal=True, outlier_window=None,
-                            thresh=10.0, sustained_thresh=8.0, copy=False):
-    """Z-score task power against a baseline epoch, then remove outlier cells.
+                            thresh=10.0, sustained_thresh=8.0, copy=False,
+                            return_qc=False):
+    """Normalize against clean pre-Cue power and optionally remove outlier cells.
 
-    This is the canonical HGA normalization, lifted out of ``time_perm_bands``
-    so it can be reached without also running that script's unconditional
-    5000-permutation cluster test. The operation itself is unchanged:
-    ``ieeg.calc.scaling.rescale(mode='zscore')``, which pools each channel's
-    baseline over trials *and* time to get one mean and SD per channel, followed
-    by :func:`trial_level_outlier_removal` on the z-scored data -- in that order,
-    because the outlier statistics are only comparable across channels once
-    every channel is on a ~unit-variance scale.
+    The historical IEEG rescale operation is retained: pool baseline trials and
+    time per data channel, omit NaNs, and use sample SD (ddof=1). Baseline and
+    task have independent time axes. NOISY_BSL excludes baseline references
+    only; task trials remain intact. After the existing data-channel picks,
+    channel names/order must match. Invalid baseline channels (fewer than two
+    finite samples, nonfinite mean/SD or zero SD) yield NaN, without a scale floor.
 
-    The baseline is a separate pre-Cue epoch with its own time axis, not the
-    pre-landmark segment of ``task_epochs``. Keeping that distinction is the
-    point: for anything locked to a mid-trial landmark the pre-landmark samples
-    are still inside the trial.
-
-    ``outlier_window`` exists for long epochs. :func:`trial_level_outlier_removal`
-    computes its statistics over whatever time axis it is handed, so a 4.75 s
-    epoch flags a *different* set of trial-channel cells than the 2.5 s canonical
-    window over the same trials -- both because it sees more artifact and because
-    the robust spread is estimated from a different sample. Passing the canonical
-    window here computes the statistics on that sub-window only, so a long
-    product inherits the canonical mask instead of inventing its own. Run it both
-    ways and compare when the difference itself is of interest.
-
-    Parameters
-    ----------
-    task_epochs : mne.BaseEpochs
-        Task-power epochs to normalize. Modified in-place unless ``copy=True``.
-    baseline_epochs : mne.BaseEpochs
-        Pre-Cue baseline-power epochs with resp_annotation metadata. NOISY_BSL
-        references are excluded here; task trials are retained. Consumed by ``rescale``, which modifies its
-        argument, so a copy is taken internally -- callers keep theirs intact.
-    outlier_removal : bool
-        Whether to run :func:`trial_level_outlier_removal` after z-scoring.
-    outlier_window : tuple of (float, float), optional
-        ``(tmin, tmax)`` over which to compute the outlier statistics. The mask
-        is applied to the full epoch either way; only the statistics are
-        restricted. None uses the whole epoch.
-    thresh, sustained_thresh : float
-        Passed to :func:`trial_level_outlier_removal`.
-    copy : bool
-        If True, operate on a copy of ``task_epochs``.
-
-    Returns
-    -------
-    epochs : mne.BaseEpochs
-        The z-scored (and optionally cleaned) epochs.
-    mask : ndarray of bool, shape (n_trials, n_channels)
-        Trial-channel cells that were set to NaN. All-False when
-        ``outlier_removal=False``.
+    Outlier statistics use the full epoch or the MNE-inclusive outlier_window;
+    detected cells are masked across the entire output epoch. The legacy mask
+    includes all-NaN detection cells and is always false if removal is disabled.
+    With return_qc=True, return ``(epochs, legacy_mask, qc)`` instead of the
+    historical pair. qc distinguishes new outliers from prior missingness and
+    invalid baseline support. See ``docs/hga_qc.md`` for its versioned contract.
+    The baseline input is never mutated. copy=True also protects the task input.
     """
-    from ieeg.calc.scaling import rescale
-    from lexical_pipeline.behavior import clean_baseline_epochs
+    from ieeg.calc.scaling import dist, rescale
+    # Match MNE Epochs.pick('data') exactly without copying the entire task just
+    # to inspect names. This is the same resolver called by the installed pick.
+    from mne.channels.channels import _picks_to_idx
+    from lexical_pipeline.behavior import (NOISY_BASELINE_POLICY,
+                                           clean_baseline_epochs,
+                                           clean_baseline_mask)
 
-    baseline_epochs = clean_baseline_epochs(baseline_epochs)
-
+    original_baseline = baseline_epochs
+    baseline_epochs = clean_baseline_epochs(baseline_epochs).copy().pick('data')
+    picks = _picks_to_idx(task_epochs.info, 'data', 'all', (), allow_empty=False)
+    names = [task_epochs.ch_names[i] for i in picks]
+    if names != baseline_epochs.ch_names:
+        raise ValueError('Task/baseline data channel names and order must match: '
+                         f'{names!r} != {baseline_epochs.ch_names!r}')
+    original_names = list(task_epochs.ch_names)
+    before = (_input_qc(task_epochs.get_data(copy=False)[:, picks, :])
+              if return_qc else None)
+    basedata = baseline_epochs.get_data(copy=False)
+    finite_n = np.isfinite(basedata).sum(axis=(0, 2))
+    with warnings.catch_warnings(), np.errstate(divide='ignore', invalid='ignore'):
+        warnings.filterwarnings('ignore', message='Mean of empty slice', category=RuntimeWarning)
+        warnings.filterwarnings('ignore', message='Degrees of freedom <= 0', category=RuntimeWarning)
+        mean, sd = dist(basedata, axis=(0, 2), mode='std', ddof=1, keepdims=True)
+    mean, sd = mean.reshape(-1), sd.reshape(-1)
+    valid = (finite_n >= 2) & np.isfinite(mean) & np.isfinite(sd) & (sd > 0)
+    baseline_qc = None
+    if return_qc:
+        original_data = original_baseline.get_data(copy=False)
+        original_axes = _epoch_axes(original_baseline)
+        used_axes = _epoch_axes(baseline_epochs, original_baseline.ch_names)
+        reasons = [[reason for reason, failed in (
+            ('insufficient_finite_samples', finite_n[i] < 2),
+            ('nonfinite_mean', not np.isfinite(mean[i])),
+            ('nonfinite_sd', not np.isfinite(sd[i])), ('zero_sd', sd[i] == 0))
+            if failed] for i in range(len(names))]
+        baseline_qc = {
+            'policy_version': NOISY_BASELINE_POLICY,
+            'original_trial_n': len(original_baseline),
+            'retained_trial_n': len(baseline_epochs),
+            'keep_mask': clean_baseline_mask(original_baseline.metadata['resp_annotation']),
+            'axes': used_axes, 'original_axes': original_axes,
+            'ddof': 1, 'reduce_axes': [0, 2], 'mean': mean, 'sd': sd,
+            'finite_n': finite_n, 'valid_channel': valid, 'reason': reasons,
+            'fingerprints': {
+                'original_array_sha256': _array_sha256(original_data),
+                'original_axes_sha256': _axes_sha256(original_axes),
+                'original_finite_support_sha256': _array_sha256(np.isfinite(original_data)),
+                'used_array_sha256': _array_sha256(basedata),
+                'used_axes_sha256': _axes_sha256(used_axes),
+                'used_finite_support_sha256': _array_sha256(np.isfinite(basedata))}}
     if copy:
         task_epochs = task_epochs.copy()
-    # rescale() mutates the baseline it is given; hand it a copy so the caller
-    # can reuse the same baseline object for another phase.
-    rescale(task_epochs, baseline_epochs.copy(), mode='zscore', copy=False)
-
+    with warnings.catch_warnings(), np.errstate(divide='ignore', invalid='ignore'):
+        warnings.filterwarnings('ignore', message='Mean of empty slice', category=RuntimeWarning)
+        warnings.filterwarnings('ignore', message='Degrees of freedom <= 0', category=RuntimeWarning)
+        rescale(task_epochs, baseline_epochs, mode='zscore', copy=False)
     data = task_epochs.get_data(copy=False)
+    data[:, ~valid, :] = np.nan
     mask = np.zeros(data.shape[:2], dtype=bool)
-    if not outlier_removal:
-        return task_epochs, mask
-
-    if outlier_window is None:
-        trial_level_outlier_removal(task_epochs, thresh=thresh,
-                                    sustained_thresh=sustained_thresh)
-        return task_epochs, np.isnan(data).all(axis=2)
-
-    # Compute the statistics on the sub-window, then apply the resulting mask to
-    # the full epoch. Running the detector on a cropped copy and reading its NaNs
-    # keeps a single implementation of the robust-z rule.
-    probe = task_epochs.copy().crop(tmin=outlier_window[0],
-                                    tmax=outlier_window[1])
-    trial_level_outlier_removal(probe, thresh=thresh,
-                                sustained_thresh=sustained_thresh)
-    mask = np.isnan(probe.get_data(copy=False)).all(axis=2)
-    n_bad = int(mask.sum())
-    if n_bad:
-        logging.info(
-            f"  Outlier statistics restricted to [{outlier_window[0]}, "
-            f"{outlier_window[1]}] s: NaN {n_bad}/{mask.size} trial-channel "
-            f"cells ({100 * n_bad / mask.size:.2f}%) over the full epoch")
+    outlier = {'enabled': False, 'thresh': thresh, 'sustained_thresh': sustained_thresh,
+               'mad_scale': MAD_TO_SIGMA, 'requested_window_s': outlier_window,
+               'time_indices': [], 'transient_mask': mask.copy(),
+               'sustained_mask': mask.copy(), 'window_all_nan_mask': mask.copy(),
+               'transient': None, 'sustained': None}
+    if outlier_removal:
+        probe = (task_epochs if outlier_window is None else task_epochs.copy().crop(
+            tmin=outlier_window[0], tmax=outlier_window[1]))
+        outlier = _outlier_decisions(probe.get_data(copy=False), thresh, sustained_thresh)
+        outlier['requested_window_s'] = outlier_window
+        outlier['time_indices'] = np.searchsorted(task_epochs.times, probe.times)
+        mask = (outlier['transient_mask'] | outlier['sustained_mask'] |
+                outlier['window_all_nan_mask'])
         data[mask] = np.nan
+    if return_qc:
+        return task_epochs, mask, _finish_qc(
+            task_epochs, before, original_names=original_names, outlier=outlier,
+            baseline=baseline_qc, legacy_mask=mask, invalid_baseline=~valid)
     return task_epochs, mask

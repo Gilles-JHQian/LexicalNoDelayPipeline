@@ -1,3 +1,18 @@
+## 2026-10-15 — JIA-213 temporal inference and normalization provenance
+
+`stats.temporal_cluster` owns reusable fixed-support temporal cluster-size
+inference; `stats.temporal_cluster_io` owns the compatible five-dataset
+per-direction H5 view and separate shared replay audit. A single two-sided
+ensemble supplies both directions. Dataset drivers own cohort, response policy,
+normalization source paths, per-cell provenance and checkpoint-bound publication.
+The existing `stats.hga.windowed_cluster_with_extent` remains a historical API.
+
+`stats.hga` adds opt-in JSON QC to outlier removal and baseline normalization,
+without file I/O. It records axis identity, support, actual baseline references,
+new versus pre-existing exclusions, validity reasons and array fingerprints.
+Invalid baseline channels become NaN; the established ddof=1 scaling remains.
+See docs/hga_qc.md, docs/temporal_cluster.md and docs/temporal_cluster_io.md.
+
 ## 2026-10-15 — JIA-235 temporal mean permutation inference
 
 `stats.window_mean` composes existing window and permutation primitives with
