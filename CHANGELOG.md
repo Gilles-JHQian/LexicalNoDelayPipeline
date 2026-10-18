@@ -1,3 +1,15 @@
+## 2026-10-18 — JIA-7 configurable rERP lexical anchors
+
+Add opt-in anchor selection, onset/response lexical contrasts and frequency-anchor
+placement to the existing event assembler. Defaults retain historical arrays.
+`filter_trials(require_up=False)` permits an explicitly UP-free design.
+`fit_rerp(solver="sparse_cholesky")` reuses the sparse FIR builder and preserves
+simultaneous events; finite active support and Cholesky validity are required.
+`design_vif_report(strict=True)` checks effective rank and active target columns;
+legacy gate behavior remains available. Word/nonword reconstruction includes
+Stim/Resp pairs. No default model, inference method or product is replaced.
+See `docs/rerp_anchor_profiles.md`.
+
 ## 2026-10-18 — JIA-235 exact 125 ms sliding support
 
 Rectangular windows now accept even sample counts. At 128 Hz, 16 samples

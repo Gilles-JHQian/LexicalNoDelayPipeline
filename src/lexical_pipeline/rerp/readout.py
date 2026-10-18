@@ -16,7 +16,9 @@ logger = logging.getLogger(__name__)
 
 
 # (anchor kernel, lexical-contrast kernel, word name, nonword name)
-WORD_NONWORD_PAIRS = (("UP", "up_lex", "up_word", "up_nonword"),
+WORD_NONWORD_PAIRS = (("Stim", "stim_lex", "stim_word", "stim_nonword"),
+                      ("Resp", "resp_lex", "resp_word", "resp_nonword"),
+                      ("UP", "up_lex", "up_word", "up_nonword"),
                       ("Offset", "off_lex", "off_word", "off_nonword"))
 
 
@@ -61,7 +63,7 @@ def word_nonword_kernels(evokeds, nonword_sign=+0.5):
         if anchor not in evokeds or lex not in evokeds:
             continue
         a, l = evokeds[anchor], evokeds[lex]
-        if a.data.shape != l.data.shape:
+        if a.data.shape != l.data.shape or not np.array_equal(a.times, l.times):
             logger.warning("word_nonword_kernels: %s %s window mismatch (%s vs %s); "
                            "skipping", anchor, lex, a.data.shape, l.data.shape)
             continue
