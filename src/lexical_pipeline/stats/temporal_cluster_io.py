@@ -11,7 +11,7 @@ import re
 import h5py
 import numpy as np
 
-from .temporal_cluster import METHOD_VERSION
+from .temporal_cluster import METHOD_VERSION, DIRECTIONAL_METHOD_VERSION
 
 
 AUDIT_VERSION = "hga_temporal_audit_v1"
@@ -145,7 +145,7 @@ actual replay uses the preserved unit order, labels, blocks and permutation maps
 
 def write_temporal_cluster_stats(handle, result, times, ch_names, direction, *,
                                  significance_p_threshold=.05,
-                                 audit_path, audit_sha256):
+                                 audit_path, audit_sha256, _allow_one_sided=False):
     """Write one legacy five-key directional view of a shared two-sided test.
 
 The wire p-values use 1 for undefined/untested positions to support existing
@@ -154,7 +154,9 @@ The existing strict-window, pointwise ``p < threshold`` channel gate is retained
 Both directions use the same inferential result and the same audit digest.
     """
     times, names, inside = _coordinates(result, times, ch_names)
-    if direction not in ("NwWd", "WdNw") or result["tails"] != 2:
+    allowed_tail = {"NwWd": 1, "WdNw": -1}.get(direction)
+    if direction not in ("NwWd", "WdNw") or (result["tails"] != 2 and not (
+            _allow_one_sided and result["tails"] == allowed_tail)):
         raise ValueError("Directional HGA views require one shared two-sided test")
     if not 0 < significance_p_threshold < 1:
         raise ValueError("significance_p_threshold must be between zero and one")
@@ -189,3 +191,57 @@ Both directions use the same inferential result and the same audit digest.
         window_endpoint_policy="inclusive sampled window; adjacent windows may share their boundary sample",
     )
     return selected_names
+
+
+_DIRECTION_FIELDS = (
+    "point_pvalues", "cluster_pvalues", "strict_mask", "extent_mask",
+    "cluster_labels", "null_max_size",
+)
+
+
+def write_directional_temporal_cluster_audit(handle, result, times, ch_names):
+    """Serialize shared computation once and two distinct one-sided nulls."""
+    if result["method_version"] != DIRECTIONAL_METHOD_VERSION:
+        raise ValueError("Expected shared directional inference")
+    positive = result["directions"]["NwWd"]
+    negative = result["directions"]["WdNw"]
+    for name, side, tail in (("NwWd", positive, 1), ("WdNw", negative, -1)):
+        _coordinates(side, times, ch_names)
+        if side["tails"] != tail:
+            raise ValueError("Direction/tail mismatch")
+    for key in _ARRAY_FIELDS:
+        if key not in _DIRECTION_FIELDS and not np.array_equal(
+                positive[key], negative[key], equal_nan=True):
+            raise ValueError("Directional computation evidence differs: " + key)
+    write_temporal_cluster_audit(handle, positive, times, ch_names)
+    for key in _DIRECTION_FIELDS:
+        del handle[key]
+    handle.attrs.update(method_version=DIRECTIONAL_METHOD_VERSION,
+                        audit_version="hga_temporal_directional_audit_v2",
+                        tails="separate positive and negative one-sided tests",
+                        multiplicity="time within each direction separately; no cross-direction/channel/task/window correction")
+    for name, side in result["directions"].items():
+        group = handle.create_group(name)
+        group.attrs.update(tails=side["tails"], alpha=side["alpha"],
+                           cluster_forming_alpha=side["cluster_forming_alpha"],
+                           extent_alpha=side["extent_alpha"])
+        for key in _DIRECTION_FIELDS:
+            value = np.asarray(side[key])
+            group.create_dataset(key, data=value, compression="gzip" if value.size else None)
+
+
+def write_directional_temporal_cluster_stats(handle, result, times, ch_names, direction, **kwargs):
+    """Preserve the five-key view, using this direction's one-sided p-values."""
+    if result["method_version"] != DIRECTIONAL_METHOD_VERSION:
+        raise ValueError("Expected shared directional inference")
+    if direction not in ("NwWd", "WdNw"):
+        raise ValueError("Unknown direction")
+    side = result["directions"][direction]
+    names = write_temporal_cluster_stats(handle, side, times, ch_names, direction,
+                                        _allow_one_sided=True, **kwargs)
+    handle.attrs.update(method_version=DIRECTIONAL_METHOD_VERSION,
+                        audit_version="hga_temporal_directional_audit_v2",
+                        audit_group=direction,
+                        multiplicity="time within this direction; no cross-direction/channel/task/window correction",
+                        pvals_kind="one-sided pointwise permutation p-values for this direction; mask contains directional temporal cluster correction")
+    return names
