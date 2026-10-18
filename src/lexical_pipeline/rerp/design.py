@@ -156,7 +156,7 @@ RESP_ERROR_TAGS = ("RESP_ERR", "LATE_RESP", "EARLY_RESP")
 
 def filter_trials(tt, condition, keep_response_errors, keep_noisy_baseline=True,
                   noisy_tag="NOISY_BSL", resp_error_tags=RESP_ERROR_TAGS, *,
-                  subject=None, dataset=None, legacy_noisy_diagnostic=False):
+                  subject=None, dataset=None, legacy_noisy_diagnostic=False, require_up=True):
     """Select a task's trials, mirroring ``remove_response_error``.
 
     ``resp_correct`` marks trials with a VALID response, defined as the ABSENCE of
@@ -197,7 +197,8 @@ def filter_trials(tt, condition, keep_response_errors, keep_noisy_baseline=True,
     if not keep_response_errors:
         df = df[df["resp_correct"]]
     # UP anchor is required for the target kernels; drop trials without it.
-    df = df[df["up_samp"].notna()]
+    if require_up:
+        df = df[df["up_samp"].notna()]
     n_noisy = int(df["accuracy"].str.contains(noisy_tag, na=False).sum())
     logger.info("filter_trials[%s]: %d -> %d trials (keep_response_errors=%s, "
                 "keep_noisy_baseline=%s, %d NOISY_BSL kept)",
@@ -216,7 +217,9 @@ def good_baseline_onsets(tt, noisy_tag="NOISY_BSL"):
 
 
 def assemble_rerp_events(df, log_freq_map=None, include_resp=True,
-                         split_resp=False, split_lex=False, nonword_sign=+0.5):
+                         split_resp=False, split_lex=False, nonword_sign=+0.5, *,
+                         include_up=True, lexical_anchors=("UP", "Offset"),
+                         frequency_anchor="UP", nudge_collisions=True):
     """Build (events, event_id, covariates) for ``linear_regression_raw``.
 
     One event row per (trial, anchor). Lexicality is contrast-coded on the UP and
@@ -265,59 +268,65 @@ def assemble_rerp_events(df, log_freq_map=None, include_resp=True,
     def lex_val(lex):
         return nonword_sign if lex == "Nonword" else -nonword_sign
 
-    recs = []  # (samp, code, up_lex, off_lex, up_lex_err, off_lex_err, up_logfreq, stim_dur)
+    prefix = {"Stim": "stim", "UP": "up", "Offset": "off", "Resp": "resp"}
+    lexical_anchors = tuple(lexical_anchors)
+    if len(set(lexical_anchors)) != len(lexical_anchors) or not set(lexical_anchors) <= set(prefix):
+        raise ValueError("Invalid lexical_anchors")
+    if not include_up and ("UP" in lexical_anchors or frequency_anchor == "UP"):
+        raise ValueError("Disabled UP cannot carry a lexical/frequency predictor")
+    if frequency_anchor not in ("UP", "Stim", None):
+        raise ValueError("frequency_anchor must be UP, Stim or None")
+    # Keep historical default column order for exact compatibility.
+    columns = [prefix[k]+"_lex" for k in lexical_anchors]
+    columns += [prefix[k]+"_lex_err" for k in lexical_anchors]
+    if frequency_anchor:
+        columns += [prefix[frequency_anchor]+"_logfreq"]
+    columns += ["stim_dur"]
+    recs, weights = [], []
     for i, r in df.reset_index(drop=True).iterrows():
+        if r["lexicality"] not in ("Word", "Nonword"):
+            raise ValueError("Expected Word/Nonword lexicality")
         lv = lex_val(r["lexicality"])
-        # With split_lex, error trials feed the *_err contrast, not the interpreted one.
         is_err = split_lex and not r["resp_correct"]
-        up_l, up_le = (0.0, lv) if is_err else (lv, 0.0)
-        off_l, off_le = (0.0, lv) if is_err else (lv, 0.0)
-        recs.append((int(r["stim_samp"]), EVENT_CODES["Stim"],
-                     0.0, 0.0, 0.0, 0.0, 0.0, dur_c[i]))
-        recs.append((int(r["up_samp"]), EVENT_CODES["UP"],
-                     up_l, 0.0, up_le, 0.0, lf_c[i], 0.0))
-        recs.append((int(r["offset_samp"]), EVENT_CODES["Offset"],
-                     0.0, off_l, 0.0, off_le, 0.0, 0.0))
+        anchors = [("Stim", r["stim_samp"])]
+        if include_up:
+            anchors.append(("UP", r["up_samp"]))
+        anchors.append(("Offset", r["offset_samp"]))
         if include_resp and np.isfinite(r["resp_samp"]):
-            if split_resp and not r["resp_correct"]:
+            anchors.append(("Resp", r["resp_samp"]))
+        for anchor, sample in anchors:
+            if not np.isfinite(sample):
+                raise ValueError(f"Missing {anchor} sample")
+            code = EVENT_CODES[anchor]
+            if anchor == "Resp" and split_resp and not r["resp_correct"]:
                 code = EVENT_CODES["Resp_err"]
-            else:
-                code = EVENT_CODES["Resp"]
-            recs.append((int(r["resp_samp"]), code, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0))
-
-    arr = np.array(recs, dtype=float)
-    order = np.argsort(arr[:, 0], kind="stable")
-    arr = arr[order]
-    # linear_regression_raw requires strictly unique event samples. Two anchors
-    # (across trials, or a coincident within-trial pair) can round to the same
-    # 128 Hz sample; nudge collisions forward by 1 sample (~8 ms, negligible) so
-    # the sample column is strictly increasing.
-    samp = arr[:, 0].astype(int)
-    n_nudge = 0
-    for i in range(1, len(samp)):
-        if samp[i] <= samp[i - 1]:
-            samp[i] = samp[i - 1] + 1
-            n_nudge += 1
-    if n_nudge:
-        logger.info("assemble_rerp_events: nudged %d colliding event samples "
-                    "to keep them unique", n_nudge)
-    arr[:, 0] = samp
-    events = np.column_stack([
-        samp,
-        np.zeros(len(arr), int),
-        arr[:, 1].astype(int),
-    ])
+            row = dict.fromkeys(columns, 0.0)
+            if anchor in lexical_anchors:
+                key = prefix[anchor]+"_lex"+("_err" if is_err else "")
+                row[key] = lv
+            if anchor == frequency_anchor:
+                row[prefix[anchor]+"_logfreq"] = lf_c[i]
+            if anchor == "Stim":
+                row["stim_dur"] = dur_c[i]
+            recs.append((int(sample), 0, code))
+            weights.append([row[k] for k in columns])
+    if not recs:
+        raise ValueError("No events to assemble")
+    events = np.asarray(recs, dtype=int)
+    order = np.argsort(events[:, 0], kind="stable")
+    events = events[order]
+    covariates = pd.DataFrame(np.asarray(weights)[order], columns=columns)
+    if nudge_collisions:
+        n_nudge = 0
+        for i in range(1, len(events)):
+            if events[i, 0] <= events[i - 1, 0]:
+                events[i, 0] = events[i - 1, 0] + 1
+                n_nudge += 1
+        if n_nudge:
+            logger.info("assemble_rerp_events: nudged %d colliding samples", n_nudge)
     present = set(events[:, 2])
-    event_id = {name: code for name, code in EVENT_CODES.items()
-                if code in present}
-    covariates = pd.DataFrame({
-        "up_lex": arr[:, 2],
-        "off_lex": arr[:, 3],
-        "up_lex_err": arr[:, 4],
-        "off_lex_err": arr[:, 5],
-        "up_logfreq": arr[:, 6],
-        "stim_dur": arr[:, 7],
-    })
+    event_id = {name: code for name, code in EVENT_CODES.items() if code in present}
+
     return events, event_id, covariates
 
 
@@ -374,7 +383,8 @@ def build_design_matrix(events, event_id, covariates, windows, sfreq, n_times):
 
 
 def design_vif_report(X, col_slices, targets=("up_lex", "off_lex"),
-                      vif_threshold=20.0, cond_threshold=1e3):
+                      vif_threshold=20.0, cond_threshold=1e3, *,
+                      strict=False, rank_rtol=1e-10):
     """Per-predictor max VIF, condition number, and go/no-go on the target blocks.
 
     VIF_j = diag(pinv(corr(X)))_j. A near-singular design drives VIF up. Note two
@@ -410,6 +420,10 @@ def design_vif_report(X, col_slices, targets=("up_lex", "off_lex"),
     report["max_vif_per_predictor"] = per_pred
 
     eig = np.linalg.eigvalsh(R)
+    if strict:
+        rank = int(np.count_nonzero(eig > rank_rtol * eig.max())) if eig.size else 0
+        report.update(rank=rank, n_active_cols=int(nz.sum()), rank_rtol=rank_rtol,
+                      full_rank=rank == int(nz.sum()) and rank > 0)
     pos = eig[eig > 0]
     report["condition_number"] = float(pos.max() / pos.min()) if pos.size else np.inf
 
@@ -423,4 +437,10 @@ def design_vif_report(X, col_slices, targets=("up_lex", "off_lex"),
         and report["target_max_vif"] < vif_threshold
         and report["condition_number"] < cond_threshold
     )
+    if strict:
+        target_active = all(t in col_slices and nz[col_slices[t]].all() for t in targets)
+        report["targets_active"] = bool(target_active)
+        if not report["full_rank"]:
+            report["condition_number"] = float("inf")
+        report["go"] = bool(report["go"] and report["full_rank"] and target_active)
     return report

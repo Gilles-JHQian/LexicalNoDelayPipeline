@@ -64,6 +64,9 @@ def fit_rerp(raw_hg, events, event_id, covariates, windows,
     tmin, tmax = _windows_to_dicts(windows, keys)
     logger.info("fit_rerp (OLS): %d events, kernels=%s, covariates=%s",
                 len(events), list(event_id), list(cov.columns))
+    if solver == "sparse_cholesky":
+        return _fit_sparse_cholesky(raw_hg, events, event_id, cov, windows,
+                                    reject=reject, decim=decim)
     evokeds = linear_regression_raw(
         raw_hg, events=events, event_id=event_id,
         tmin=tmin, tmax=tmax, covariates=cov,
@@ -98,4 +101,34 @@ def fit_rerp_ridge(raw_hg, events, event_id, covariates, windows,
         t0 = windows[name][0]
         lags = np.arange(sl.stop - sl.start) / sf + t0
         out[name] = (lags, coef[:, sl])
+    return out
+
+
+def _fit_sparse_cholesky(raw_hg, events, event_id, cov, windows, *, reject=None, decim=1):
+    """OLS on the established FIR design, preserving simultaneous anchors.
+
+    Opt-in; same no-intercept objective as MNE, same active sample support.
+    The caller must validate the design. No rank-deficient/ridge fallback.
+    """
+    from scipy.linalg import cho_factor, cho_solve
+    from mne import EvokedArray
+    if reject is not None or decim != 1:
+        raise ValueError("sparse_cholesky requires preselected support and decim=1")
+    sf = raw_hg.info["sfreq"]
+    ev = np.asarray(events).copy()
+    ev[:, 0] -= raw_hg.first_samp
+    X, slices = _design.build_design_matrix(ev, event_id, cov, windows, sf, raw_hg.n_times)
+    active = np.unique(X.nonzero()[0])
+    X = X[active]
+    Y = raw_hg.get_data()[:, active].T
+    if not np.isfinite(Y).all() or not np.isfinite(X.data).all():
+        raise ValueError("Non-finite continuous rERP input")
+    gram = (X.T @ X).toarray()
+    coef = cho_solve(cho_factor(gram), X.T @ Y).T
+    out = {}
+    for name, sl in slices.items():
+        count = int(np.count_nonzero(ev[:, 2] == event_id[name])) if name in event_id else int(np.count_nonzero(cov[name]))
+        out[name] = EvokedArray(coef[:, sl], raw_hg.info.copy(),
+                               tmin=round(windows[name][0] * sf) / sf,
+                               comment=name, nave=count, verbose=False)
     return out
