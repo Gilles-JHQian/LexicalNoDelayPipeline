@@ -13,31 +13,33 @@ def maps_for(count, draws=99):
     return np.asarray([generator.permutation(count) for index in range(draws)])
 
 
-def test_running_means_match_direct_and_fft():
+@pytest.mark.parametrize('width', [5, 16])
+def test_running_means_match_direct_and_fft(width):
     data = np.random.default_rng(5).normal(size=(9, 3, 31))
     times = np.arange(31) / 128
-    means, starts, stops, valid = temporal_means(data, times, (0, times[-1]), width_samples=5, step_samples=3)
+    means, starts, stops, valid = temporal_means(data, times, (0, times[-1]), width_samples=width, step_samples=3)
     direct = np.stack([data[..., start:stop + 1].mean(axis=-1) for start, stop in zip(starts, stops)], axis=-1)
-    fft = fftconvolve(data, np.ones((1, 1, 5)) / 5, mode='valid', axes=-1)[..., ::3]
+    fft = fftconvolve(data, np.ones((1, 1, width)) / width, mode='valid', axes=-1)[..., ::3]
     np.testing.assert_allclose(means, direct, atol=1e-14)
     np.testing.assert_allclose(means, fft, atol=1e-14)
     assert valid.all()
 
 
-def test_unequal_welch_and_frozen_permutation_equivalence():
+@pytest.mark.parametrize('width', [3, 4])
+def test_unequal_welch_and_frozen_permutation_equivalence(width):
     data = np.random.default_rng(11).normal(size=(9, 3, 11))
     labels = np.arange(9) < 3
     mappings = maps_for(9)
     times = np.arange(11.)
-    result = window_mean_permutation(data, times, labels, (0, 10), width_samples=3,
+    result = window_mean_permutation(data, times, labels, (0, 10), width_samples=width,
                                      step_samples=2, n_perm=99, permutation_indices=mappings,
                                      channel_batch=2, permutation_batch=7)
-    smoothed = np.stack([data[..., start:start + 3].mean(axis=-1) for start in range(0, 9, 2)], axis=-1)
+    smoothed = np.stack([data[..., start:start + width].mean(axis=-1) for start in range(0, 12-width, 2)], axis=-1)
     observed = ttest_ind(smoothed[labels], smoothed[~labels], axis=0, equal_var=False).statistic
     null = []
     for mapping in mappings:
         shuffled = labels[mapping]
-        recomputed = np.stack([data[..., start:start + 3].mean(axis=-1) for start in range(0, 9, 2)], axis=-1)
+        recomputed = np.stack([data[..., start:start + width].mean(axis=-1) for start in range(0, 12-width, 2)], axis=-1)
         null.append(np.max(np.abs(ttest_ind(recomputed[shuffled], recomputed[~shuffled], axis=0, equal_var=False).statistic), axis=-1))
     null = np.asarray(null)
     expected_p = (1 + (null[..., None] >= np.abs(observed)).sum(axis=0)) / 100
@@ -111,7 +113,7 @@ def test_known_null_calibration():
         assert rate < .10
 
 
-@pytest.mark.parametrize('width,step', [(2, 1), (13, 1), (3, 0), (None, 2)])
+@pytest.mark.parametrize('width,step', [(0, 1), (13, 1), (3, 0), (None, 2)])
 def test_invalid_support(width, step):
     with pytest.raises(ValueError):
         temporal_means(np.ones((4, 2, 11)), np.arange(11.), (0, 10), width_samples=width, step_samples=step)
@@ -137,3 +139,20 @@ def test_extreme_separation_keeps_small_variance_accurate():
     means = data.mean(axis=-1)
     expected = ttest_ind(means[labels], means[~labels], axis=0, equal_var=False).statistic
     np.testing.assert_allclose(result['statistic'][:, 0], expected, rtol=1e-9)
+
+
+def test_125ms_even_center_h5_axis(tmp_path):
+    times = np.arange(129) / 128
+    data = np.random.default_rng(125).normal(size=(12, 2, len(times)))
+    result = window_mean_permutation(data, times, np.arange(12) < 5, (0, 1),
+        width_samples=16, step_samples=1, n_perm=19, permutation_indices=maps_for(12, 19))
+    assert result['statistic'].shape == (2, 114)
+    np.testing.assert_allclose(result['center_times'], (np.arange(114) + 7.5) / 128)
+    with h5py.File(tmp_path/'even.h5', 'w') as h:
+        write_window_mean_stats(h, result, times, ['a', 'b'], 'NwWd')
+        np.testing.assert_allclose(h['times'][7:121], h['window_times'][:])
+        np.testing.assert_array_equal(h['source_times'][:], times)
+        np.testing.assert_allclose(h['times'][:], times + .5/128)
+        np.testing.assert_allclose(np.diff(h['support_seconds'][:], axis=1), 15/128)
+        assert np.isnan(h['pvals'][:, :7]).all()
+        assert np.isnan(h['pvals'][:, 121:]).all()

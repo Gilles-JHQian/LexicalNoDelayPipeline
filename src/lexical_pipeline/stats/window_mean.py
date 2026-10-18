@@ -10,8 +10,8 @@ def temporal_means(data, times, window, *, width_samples=None, step_samples=1):
     """Return trial means and exact support; require complete trial-channel windows.
 
     A missing sample anywhere in the requested window excludes that trial-channel
-    from every center. Sliding windows use odd rectangular kernels, valid support,
-    and sample-aligned centers. No padding, interpolation, or extent growth occurs.
+    from every center. Sliding windows use rectangular kernels and valid support. Odd kernels have
+    sample-aligned centers; even kernels have half-sample centers. No padding, interpolation, or extent growth occurs.
     """
     data = np.asarray(data, dtype=np.float64)
     whole, counts, indices = window_trial_means(data, times, window)
@@ -23,8 +23,8 @@ def temporal_means(data, times, window, *, width_samples=None, step_samples=1):
             raise ValueError('Whole-window means do not take a sliding step')
         return whole[..., None], indices[[0]], indices[[-1]], valid
     if (not isinstance(width_samples, (int, np.integer)) or width_samples < 1
-            or width_samples % 2 != 1 or width_samples > len(indices)):
-        raise ValueError('width_samples must be odd, positive, and fit the window')
+            or width_samples > len(indices)):
+        raise ValueError('width_samples must be positive and fit the window')
     times = np.asarray(times, dtype=float)
     if not np.allclose(np.diff(times), np.diff(times)[0], rtol=1e-7, atol=1e-12):
         raise ValueError('Sliding means require uniformly sampled times')

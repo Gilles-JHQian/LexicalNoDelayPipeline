@@ -1,3 +1,12 @@
+## 2026-10-18 — JIA-235 exact 125 ms sliding support
+
+Rectangular windows now accept even sample counts. At 128 Hz, 16 samples
+represent 125 ms of sample bins (117.1875 ms first-to-last sample separation).
+Centers are exact support midpoints. For even kernels the full H5 mask `times`
+axis shifts by half a sample, with original epoch `source_times` retained;
+`window_times` and `support_seconds` remain authoritative. Odd/whole contracts
+are unchanged. No interpolation, padding or support dilation is introduced.
+
 # HGA whole-window and sliding-window mean permutation tests (JIA-235)
 
 `stats.window_mean.window_mean_permutation(data, times, labels, window, ...)`
@@ -6,7 +15,7 @@ accepts trial × channel × time data and binary labels (1 minus 0). It reuses
 dictionary of effects, Welch statistics, two-sided p-values, significance, counts,
 exact support indices, unit identities, QC masks, mappings and null maxima.
 
-`width_samples=None` tests a single mean per trial/channel. An odd positive width
+`width_samples=None` tests a single mean per trial/channel. A positive width
 selects valid rectangular sliding means; `step_samples` selects center spacing.
 The width and step are sample counts, not seconds. Support endpoints and center
 coordinates are returned explicitly; kernel duration is width/sampling-frequency,
@@ -56,7 +65,7 @@ inference and full-family production calibration are not implemented here.
 an open HDF5 handle. Names and `sig_ch_names` use UTF-8 even for empty sets. Whole
 files contain channel-level `pvals`, effect and counts, with no temporal mask.
 Sliding files preserve legacy `mask/pvals/times/ch_names/sig_ch_names` fields on
-the full epoch axis, plus `window_mask/window_pvals/window_times` on tested
+a full-length center-aligned axis, plus `window_mask/window_pvals/window_times` on tested
 centers. Untested p-values are NaN and masks false. `sig_window_indices` contains
 (channel index, center index); `support_seconds` gives each center's support.
 These are significant local averages, not instantaneous samples or exact onsets.
