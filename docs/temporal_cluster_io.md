@@ -1,3 +1,7 @@
+## 2026-10-18 — Directional audit v2
+
+`write_directional_temporal_cluster_audit` writes common maps/support/moments once at root and direction-dependent point/cluster p, masks, labels and maxima in `NwWd`/`WdNw` groups. Method `temporal_cluster_directional_v2` and audit `hga_temporal_directional_audit_v2` distinguish the new inference. `write_directional_temporal_cluster_stats` preserves the five legacy datasets but stores the corresponding one-sided point p-values, tails=+1/-1, and audit_group. Each direction has time correction only; no correction across directions is asserted. Consumers must explicitly support this method before production migration.
+
 # Temporal-cluster H5 contract (JIA-213)
 
 `stats.temporal_cluster_io` serializes the result of

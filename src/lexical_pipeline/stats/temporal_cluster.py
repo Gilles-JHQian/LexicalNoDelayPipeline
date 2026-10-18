@@ -12,6 +12,7 @@ from .window_mean import aggregate_units, _welch
 from .window_response import window_trial_means
 
 METHOD_VERSION = 'temporal_cluster_v1'
+DIRECTIONAL_METHOD_VERSION = 'temporal_cluster_directional_v2'
 
 
 def _point_ranks(statistics, tails):
@@ -145,7 +146,7 @@ def temporal_cluster_permutation(data, times, labels, window, *, unit_ids=None,
                                  cluster_forming_alpha=.05, extent_alpha=None,
                                  tails=2, permutation_indices=None,
                                  permutation_batch=128, channel_batch=8,
-                                 descriptive_extent=False):
+                                 descriptive_extent=False, _shared_directions=False):
     """Cluster-size test of group 1 minus group 0 on an inclusive formal window.
 
     Trial-channel eligibility requires every formal sample to be finite, before
@@ -216,6 +217,8 @@ def temporal_cluster_permutation(data, times, labels, window, *, unit_ids=None,
                   null_valid=np.zeros((n_perm, n_channels), dtype=bool),
                   observed_valid=np.zeros(n_channels, dtype=bool),
                   invalid_reason=np.full(n_channels, '', dtype='<U64'))
+    results = {tail: {key: value.copy() for key, value in result.items()}
+               for tail in ((1, -1) if _shared_directions else (tails,))}
     formal = np.searchsorted(sample_indices, indices)
     unit_valid = np.all(np.isfinite(values[..., formal]), axis=-1)
     for first in range(0, n_channels, channel_batch):
@@ -234,62 +237,84 @@ def temporal_cluster_permutation(data, times, labels, window, *, unit_ids=None,
         observed[:, bad_features] = np.nan
         delta[:, bad_features] = np.nan
         ensemble[0] = observed.reshape(width, n_samples)
-        for key, array in [('statistic', observed), ('n_positive', positive), ('n_negative', negative)]:
-            result[key][first:last, sample_indices] = array.reshape(width, n_samples)
-        with np.errstate(over='ignore', invalid='ignore'):
-            result['effect'][first:last, sample_indices] = (delta.reshape(width, n_samples)
-                * scale[first:last] * scale_factor[first:last])
+        for directional_result in results.values():
+            for key, array in [('statistic', observed), ('n_positive', positive), ('n_negative', negative)]:
+                directional_result[key][first:last, sample_indices] = array.reshape(width, n_samples)
+            with np.errstate(over='ignore', invalid='ignore'):
+                directional_result['effect'][first:last, sample_indices] = (delta.reshape(width, n_samples)
+                    * scale[first:last] * scale_factor[first:last])
         for start in range(0, n_perm, permutation_batch):
             stop = min(start + permutation_batch, n_perm)
             weights = unit_labels[mappings[start:stop]].astype(float)
             shuffled = _safe_welch(weights, raw, finite, centered, squared, min_units)[0]
             shuffled[:, bad_features] = np.nan
             ensemble[start + 1:stop + 1] = shuffled.reshape(stop - start, width, n_samples)
-        for key, array in zip(('null_t_mean', 'null_t_sd', 'null_t_count', 'null_invalid_count',
-                               'null_posinf_count', 'null_neginf_count'), _null_moments(ensemble[1:])):
-            result[key][first:last, sample_indices] = array
-        for local, channel in enumerate(range(first, last)):
-            trajectories = ensemble[:, local]
-            ranks = _point_ranks(trajectories, tails)
-            result['point_pvalues'][channel, sample_indices] = ranks[0]
-            valid_rows = ~np.isnan(trajectories[:, formal]).any(axis=1)
-            result['observed_valid'][channel] = valid_rows[0]
-            result['null_valid'][:, channel] = valid_rows[1:]
-            observed_labels = None
-            observed_sizes = None
-            for row in range(n_perm + 1):
-                labels_row, sizes = _clusters(trajectories[row, formal], ranks[row, formal],
-                                              cluster_forming_alpha, tails)
-                if row:
-                    result['null_max_size'][row - 1, channel] = max(sizes, default=0) if valid_rows[row] else len(indices)
-                else:
-                    observed_labels, observed_sizes = labels_row, sizes
-            if not valid_rows[0]:
-                positive = result['n_positive'][channel, indices]
-                negative = result['n_negative'][channel, indices]
-                result['invalid_reason'][channel] = ('insufficient_units' if np.any(
-                    (positive < min_units) | (negative < min_units)) else 'numerical_invalid')
-                continue
-            result['cluster_labels'][channel, indices] = observed_labels
-            result['cluster_pvalues'][channel, indices] = 1.
-            for cluster, size in enumerate(observed_sizes, 1):
-                pvalue = (1 + np.count_nonzero(result['null_max_size'][:, channel] >= size)) / (n_perm + 1)
-                members = observed_labels == cluster
-                result['cluster_pvalues'][channel, indices[members]] = pvalue
-                result['strict_mask'][channel, indices[members]] = pvalue <= alpha
-            if descriptive_extent:
-                for edge, direction in ((indices[0], -1), (indices[-1], 1)):
-                    if not result['strict_mask'][channel, edge]:
-                        continue
-                    sign = np.sign(result['statistic'][channel, edge])
-                    outside = edge + direction
-                    while (0 <= outside < len(t) and result['point_pvalues'][channel, outside] <= extent_alpha
-                           and np.sign(result['statistic'][channel, outside]) == sign):
-                        result['extent_mask'][channel, outside] = True
-                        outside += direction
-    result.update(method_version=METHOD_VERSION, window_indices=indices, permutation_indices=mappings,
-                  unit_ids=units, unit_labels=unit_labels, unit_blocks=unit_blocks, trial_to_unit=inverse,
-                  trial_valid=trial_valid, unit_valid=unit_valid, n_perm=n_perm, min_units=min_units,
-                  alpha=alpha, cluster_forming_alpha=cluster_forming_alpha, extent_alpha=extent_alpha,
-                  tails=tails, window=tuple(map(float, window)), descriptive_extent=bool(descriptive_extent))
-    return result
+        moments = _null_moments(ensemble[1:])
+        for tail, result in results.items():
+            for key, array in zip(('null_t_mean', 'null_t_sd', 'null_t_count', 'null_invalid_count',
+                                   'null_posinf_count', 'null_neginf_count'), moments):
+                result[key][first:last, sample_indices] = array
+            for local, channel in enumerate(range(first, last)):
+                trajectories = ensemble[:, local]
+                ranks = _point_ranks(trajectories, tail)
+                result['point_pvalues'][channel, sample_indices] = ranks[0]
+                valid_rows = ~np.isnan(trajectories[:, formal]).any(axis=1)
+                result['observed_valid'][channel] = valid_rows[0]
+                result['null_valid'][:, channel] = valid_rows[1:]
+                observed_labels = None
+                observed_sizes = None
+                for row in range(n_perm + 1):
+                    labels_row, sizes = _clusters(trajectories[row, formal], ranks[row, formal],
+                                                  cluster_forming_alpha, tail)
+                    if row:
+                        result['null_max_size'][row - 1, channel] = max(sizes, default=0) if valid_rows[row] else len(indices)
+                    else:
+                        observed_labels, observed_sizes = labels_row, sizes
+                if not valid_rows[0]:
+                    positive = result['n_positive'][channel, indices]
+                    negative = result['n_negative'][channel, indices]
+                    result['invalid_reason'][channel] = ('insufficient_units' if np.any(
+                        (positive < min_units) | (negative < min_units)) else 'numerical_invalid')
+                    continue
+                result['cluster_labels'][channel, indices] = observed_labels
+                result['cluster_pvalues'][channel, indices] = 1.
+                for cluster, size in enumerate(observed_sizes, 1):
+                    pvalue = (1 + np.count_nonzero(result['null_max_size'][:, channel] >= size)) / (n_perm + 1)
+                    members = observed_labels == cluster
+                    result['cluster_pvalues'][channel, indices[members]] = pvalue
+                    result['strict_mask'][channel, indices[members]] = pvalue <= alpha
+                if descriptive_extent:
+                    for edge, direction in ((indices[0], -1), (indices[-1], 1)):
+                        if not result['strict_mask'][channel, edge]:
+                            continue
+                        sign = np.sign(result['statistic'][channel, edge])
+                        outside = edge + direction
+                        while (0 <= outside < len(t) and result['point_pvalues'][channel, outside] <= extent_alpha
+                               and np.sign(result['statistic'][channel, outside]) == sign):
+                            result['extent_mask'][channel, outside] = True
+                            outside += direction
+    for tail, result in results.items():
+        result.update(method_version=METHOD_VERSION, window_indices=indices, permutation_indices=mappings,
+                      unit_ids=units, unit_labels=unit_labels, unit_blocks=unit_blocks, trial_to_unit=inverse,
+                      trial_valid=trial_valid, unit_valid=unit_valid, n_perm=n_perm, min_units=min_units,
+                      alpha=alpha, cluster_forming_alpha=cluster_forming_alpha, extent_alpha=extent_alpha,
+                      tails=tail, window=tuple(map(float, window)), descriptive_extent=bool(descriptive_extent))
+    if _shared_directions:
+        return dict(method_version=DIRECTIONAL_METHOD_VERSION,
+                    directions={'NwWd': results[1], 'WdNw': results[-1]},
+                    trial_valid=trial_valid, permutation_indices=mappings,
+                    multiplicity='time within each direction separately; no correction across directions')
+    return results[tails]
+
+
+def directional_temporal_cluster_permutation(data, times, labels, window, **kwargs):
+    """Two one-sided cluster tests sharing support, mappings and Welch computation.
+
+    Each direction independently uses its own point ranks and maximum-cluster
+    null. Defaults are point/cluster alpha=.05 per direction. This is not a
+    joint two-sided alpha=.05 test. Existing single/two-sided API is unchanged.
+    """
+    if 'tails' in kwargs or '_shared_directions' in kwargs:
+        raise ValueError('Directional inference fixes tails to the two separate one-sided tests')
+    return temporal_cluster_permutation(data, times, labels, window,
+                                        _shared_directions=True, **kwargs)

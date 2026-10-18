@@ -1,3 +1,7 @@
+## 2026-10-18 — JIA-213 directional temporal inference
+
+`directional_temporal_cluster_permutation` shares the existing batched numerical computation between positive and negative one-sided tests. Directional audit IO stores common support/maps once and separate p-values, masks and maximum-cluster nulls. Drivers own migration/publication; the old two-sided API remains available.
+
 ## 2026-10-18 — JIA-7 configurable rERP lexical anchors
 
 Add opt-in anchor selection, onset/response lexical contrasts and frequency-anchor

@@ -1,3 +1,7 @@
+## 2026-10-18 — Shared computation for separate directional cluster tests
+
+Topic `fix/jia213-directional-clusters`: add opt-in directional temporal inference and H5 audit/views. Both one-sided tests reuse support, maps and Welch trajectories; each has its own point ranks, maximum-cluster null and alpha. Existing two-sided/default outputs remain unchanged. No production rerun in this kernel change.
+
 ## 2026-10-18 — JIA-7 configurable rERP lexical anchors
 
 Add opt-in anchor selection, onset/response lexical contrasts and frequency-anchor
