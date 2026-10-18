@@ -8,8 +8,9 @@ def write_window_mean_stats(handle, result, times, ch_names, direction):
     """Write one directional view of a single shared two-sided test.
 
     Whole-window files have channel-level pvals and no temporal mask. Sliding
-    files embed tested centers on the original epoch axis and additionally save
-    every significant center's exact support. Untested p-values remain NaN.
+    files embed tested centers on a full-length axis and additionally save
+    every significant center's exact support. Even kernels shift that axis by
+    half a sample; source_times retains the unshifted epoch axis. Untested p-values remain NaN.
     """
     if direction not in ('NwWd', 'WdNw'):
         raise ValueError('direction must be NwWd or WdNw')
@@ -40,11 +41,17 @@ def write_window_mean_stats(handle, result, times, ch_names, direction):
         starts = result['support_start_indices']
         stops = result['support_stop_indices']
         centers = (starts + stops) // 2
+        offset = (result['center_times'][0] - np.asarray(times)[centers[0]]
+                  if (stops[0] - starts[0] + 1) % 2 == 0 else 0.)
+        display_times = np.asarray(times) + offset
+        if offset != 0:
+            handle.create_dataset('source_times', data=times)
+            handle.attrs['center_axis_offset_seconds'] = offset
         full_mask = np.zeros((len(names), len(times)), dtype=bool)
         full_pvalues = np.full(full_mask.shape, np.nan)
         full_mask[:, centers] = mask
         full_pvalues[:, centers] = result['pvalues']
-        for name, values in [('mask', full_mask), ('pvals', full_pvalues), ('times', times),
+        for name, values in [('mask', full_mask), ('pvals', full_pvalues), ('times', display_times),
                              ('window_mask', mask), ('window_pvals', result['pvalues']),
                              ('window_times', result['center_times']),
                              ('sig_window_indices', np.argwhere(mask))]:

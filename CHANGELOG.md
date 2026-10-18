@@ -1,3 +1,12 @@
+## 2026-10-18 — JIA-235 exact 125 ms sliding support
+
+Rectangular windows now accept even sample counts. At 128 Hz, 16 samples
+represent 125 ms of sample bins (117.1875 ms first-to-last sample separation).
+Centers are exact support midpoints. For even kernels the full H5 mask `times`
+axis shifts by half a sample, with original epoch `source_times` retained;
+`window_times` and `support_seconds` remain authoritative. Odd/whole contracts
+are unchanged. No interpolation, padding or support dilation is introduced.
+
 ## 2026-10-15 — JIA-213 share fixed temporal trial support
 
 Extract `apply_temporal_trial_support` from temporal inference for reuse when
