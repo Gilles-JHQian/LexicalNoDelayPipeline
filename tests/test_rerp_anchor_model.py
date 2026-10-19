@@ -86,3 +86,41 @@ def test_sparse_rejects_active_nonfinite():
     raw=mne.io.RawArray(data,mne.create_info(['a'],20,['ecog']),verbose=False)
     with pytest.raises(ValueError,match='Non-finite'):
         F.fit_rerp(raw,ev,eid,cov,windows,solver='sparse_cholesky')
+
+@pytest.mark.parametrize('error_indices', [[0, 2], [1, 3]])
+def test_single_class_error_alias_preserves_predictions_and_main_kernels(error_indices):
+    df = trials()
+    df.loc[error_indices, 'resp_correct'] = False
+    ev, eid, cov = assemble(df)
+    windows = {k: (0., .2) for k in [*eid, *cov.columns]}
+    original, old_sl = D.build_design_matrix(ev, eid, cov, windows, 20, 2500)
+    reduced, report = D.reduce_response_error_nuisance(ev, eid, cov, windows)
+    assert report['dropped'] == 'resp_lex_err'
+    assert 'resp_lex_err' in cov  # caller's data not mutated
+    X, sl = D.build_design_matrix(ev, eid, reduced, windows, 20, 2500)
+    assert D.design_vif_report(X, sl, targets=('stim_lex','off_lex','resp_lex'), strict=True)['go']
+    assert np.linalg.matrix_rank(original.toarray()) == X.shape[1]
+    beta = np.random.default_rng(42).normal(size=(original.shape[1], 2))
+    raw = mne.io.RawArray((original @ beta).T, mne.create_info(['a','b'],20,['ecog']*2), verbose=False)
+    fitted = F.fit_rerp(raw, ev, eid, reduced, windows, solver='sparse_cholesky')
+    for key in ('stim_lex', 'off_lex', 'resp_lex'):
+        np.testing.assert_allclose(fitted[key].data, beta[old_sl[key]].T, atol=1e-11)
+    combined = beta[old_sl['Resp_err']] + report['multiplier']*beta[old_sl['resp_lex_err']]
+    np.testing.assert_allclose(fitted['Resp_err'].data, combined.T, atol=1e-11)
+    np.testing.assert_allclose(X @ np.concatenate([fitted[k].data.T for k in sl]), original @ beta, atol=1e-11)
+
+
+def test_error_alias_reduction_does_not_hide_other_designs():
+    for errors in ([], [0, 1]):
+        df=trials(); df.loc[errors,'resp_correct']=False
+        ev,eid,cov=assemble(df)
+        windows={k:(0.,.2) for k in [*eid,*cov.columns]}
+        reduced,report=D.reduce_response_error_nuisance(ev,eid,cov,windows)
+        assert not report
+        pd.testing.assert_frame_equal(reduced,cov)
+    df=trials();df.loc[[0,2],'resp_correct']=False
+    ev,eid,cov=assemble(df)
+    windows={k:(0.,.2) for k in [*eid,*cov.columns]}
+    windows['resp_lex_err']=(-.1,.2)
+    reduced,report=D.reduce_response_error_nuisance(ev,eid,cov,windows)
+    assert not report and 'resp_lex_err' in reduced
