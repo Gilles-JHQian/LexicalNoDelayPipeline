@@ -330,6 +330,35 @@ def assemble_rerp_events(df, log_freq_map=None, include_resp=True,
     return events, event_id, covariates
 
 
+def reduce_response_error_nuisance(events, event_id, covariates, windows):
+    """Remove only an exact alias of the error-response mean FIR block.
+
+    With one lexical class among response errors, ``resp_lex_err`` equals a
+    constant times ``Resp_err``. If their windows are identical, dropping the
+    former preserves the design column space and all estimable main contrasts.
+    The retained Resp_err coefficient absorbs that contribution; it is not a
+    separately estimated error lexical contrast. Other deficiencies still fail
+    the strict rank gate. Call explicitly in both observed and permutation fits.
+    """
+    report = {}
+    name, anchor = "resp_lex_err", "Resp_err"
+    if anchor not in event_id or name not in covariates:
+        return covariates, report
+    if tuple(windows.get(name, ())) != tuple(windows.get(anchor, ())):
+        return covariates, report
+    if name not in windows or anchor not in windows:
+        return covariates, report
+    indicator = np.asarray(events)[:, 2] == event_id[anchor]
+    weights = covariates[name].to_numpy(float)
+    values = weights[indicator]
+    if (values.size and np.isfinite(values).all() and values[0] != 0
+            and np.all(values == values[0]) and np.all(weights[~indicator] == 0)):
+        report = dict(dropped=name, retained=anchor, multiplier=float(values[0]),
+                      reason="exact_alias_same_FIR_window")
+        return covariates.drop(columns=[name]), report
+    return covariates, report
+
+
 # ---------------------------------------------------------------------------
 # Time-expanded design matrix + VIF / estimability gate
 # ---------------------------------------------------------------------------

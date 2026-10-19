@@ -1,3 +1,7 @@
+## 2026-10-18 — JIA-7 single-class response errors
+
+`rerp.design.reduce_response_error_nuisance(events, event_id, covariates, windows)` returns a non-mutating reduced covariate table and an auditable exact-alias report. Only Resp_err/resp_lex_err with equal windows and constant nonzero error weights are reduced; no target or generic rank pruning is performed.
+
 ## 2026-10-18 — JIA-235 BH post-analysis primitive
 
 `stats.multiple_comparisons` owns one-family BH adjustment and numerical validation. Caller-owned adapters define families, eligibility, identity, I/O and figures. No dataset policy in core; see docs/multiple_comparisons.md.

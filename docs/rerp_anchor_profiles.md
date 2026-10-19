@@ -29,3 +29,7 @@ values, with identical lag axes required. Decision mean anchors may include
 error trials: reconstructed correct-lex curves inherit that mean-anchor model
 assumption, rather than being raw correct-trial averages. No inferential method,
 permutation exchangeability or multiple-testing family changes in this feature.
+
+## Single-class response-error nuisance
+
+For explicit error-split response lexical models, call `reduce_response_error_nuisance` after assembling events and before both the design gate and every fit (including null refits). If errors contain only one lexical class, equal-window `resp_lex_err` is an exact multiple of `Resp_err`. The helper drops only the redundant lexical nuisance and reports its multiplier; Resp_err absorbs its contribution. Keep this report in provenance and do not render the omitted error lexical effect as zero or separately estimated. Main lexical targets and fitted predictions remain estimable without relaxing the rank gate. Unequal windows or nonconstant weights are untouched.

@@ -1,3 +1,7 @@
+## 2026-10-18 — JIA-7 exact error-response alias reduction
+
+`fix/jia7-single-class-errors`: add opt-in `reduce_response_error_nuisance` to remove only a constant error lexical predictor with the same FIR support as Resp_err. Preserves fitted signal and main lexical contrasts; legacy assembly and other rank failures stay unchanged. Driver must invoke it for both observed and permuted designs. Tests recover known main coefficients for either single error class and reject unequal windows.
+
 ## 2026-10-18 — JIA-235 BH adjustment
 
 Add validated single-family Benjamini–Hochberg API backed by SciPy; no production defaults or H5 changes. See docs/multiple_comparisons.md.
