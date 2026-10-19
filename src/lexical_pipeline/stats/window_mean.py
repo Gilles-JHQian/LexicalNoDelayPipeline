@@ -106,7 +106,7 @@ def window_mean_permutation(data, times, labels, window, *, unit_ids=None,
                             blocks=None, width_samples=None, step_samples=1,
                             n_perm=5000, min_units=2, alpha=.05,
                             permutation_indices=None, permutation_batch=128,
-                            channel_batch=16):
+                            channel_batch=16, inference="two-sided"):
     """Test group 1 minus group 0, with max-|Welch t| across sliding centers.
 
     Labels are permuted once per unit across the entire trajectory, optionally
@@ -116,6 +116,9 @@ def window_mean_permutation(data, times, labels, window, *, unit_ids=None,
     across electrodes, tasks, windows or scales is performed. Returned mappings,
     null maxima, counts and QC identities must be retained by the caller.
     """
+    if inference not in ('two-sided', 'separate-directions'):
+        raise ValueError('Unknown inference policy')
+    directional = inference == 'separate-directions'
     for name, value in [('n_perm', n_perm), ('min_units', min_units),
                         ('permutation_batch', permutation_batch), ('channel_batch', channel_batch)]:
         if not isinstance(value, (int, np.integer)) or value < 1:
@@ -141,6 +144,9 @@ def window_mean_permutation(data, times, labels, window, *, unit_ids=None,
     count_positive = np.zeros_like(observed, dtype=int)
     count_negative = np.zeros_like(observed, dtype=int)
     null_max = np.full((n_perm, n_channels), np.nan)
+    directional_null = {name: np.full_like(null_max, np.nan)
+                        for name in ('NwWd', 'WdNw')} if directional else {}
+    directional_p = {name: observed.copy() for name in directional_null}
     null_valid = np.zeros((n_perm, n_channels), dtype=bool)
     null_t_mean = observed.copy()
     null_t_sd = observed.copy()
@@ -172,6 +178,10 @@ def window_mean_permutation(data, times, labels, window, *, unit_ids=None,
             valid = ~np.isnan(shuffled).any(axis=-1)
             maximum = np.max(np.where(np.isnan(shuffled), np.inf, np.abs(shuffled)), axis=-1)
             null_max[first_perm:last_perm, first_channel:last_channel] = maximum
+            for name, sign in (('NwWd', 1), ('WdNw', -1)):
+                if directional:
+                    directional_null[name][first_perm:last_perm, first_channel:last_channel] = np.max(
+                        np.where(np.isnan(shuffled), np.inf, sign * shuffled), axis=-1)
             null_valid[first_perm:last_perm, first_channel:last_channel] = valid
             finite_null = np.isfinite(shuffled)
             safe_null = np.where(finite_null, shuffled, 0)
@@ -189,7 +199,15 @@ def window_mean_permutation(data, times, labels, window, *, unit_ids=None,
             draws = null_max[first_perm:first_perm + permutation_batch, first_channel:last_channel, None]
             exceedances += ((draws >= target) | np.isclose(draws, target, rtol=1e-12, atol=0)).sum(axis=0)
         pvalues[first_channel:last_channel] = np.where(np.isnan(target), np.nan, (exceedances + 1) / (n_perm + 1))
-    return dict(method='whole' if width_samples is None else 'sliding',
+        for name, null_draws in directional_null.items():
+            target = statistic.reshape(chunk_shape) * (1 if name == 'NwWd' else -1)
+            exceedances = np.zeros(chunk_shape, dtype=int)
+            for first_perm in range(0, n_perm, permutation_batch):
+                draws = null_draws[first_perm:first_perm + permutation_batch, first_channel:last_channel, None]
+                exceedances += ((draws >= target) | np.isclose(draws, target, rtol=1e-12, atol=0)).sum(axis=0)
+            directional_p[name][first_channel:last_channel] = np.where(
+                np.isnan(target), np.nan, (exceedances + 1) / (n_perm + 1))
+    result = dict(method='whole' if width_samples is None else 'sliding',
                 statistic=observed, effect=effect, pvalues=pvalues,
                 significant=pvalues <= alpha, n_positive=count_positive, n_negative=count_negative,
                 null_max_abs_t=null_max, null_valid=null_valid, permutation_indices=mappings,
@@ -199,3 +217,12 @@ def window_mean_permutation(data, times, labels, window, *, unit_ids=None,
                 support_start_indices=starts, support_stop_indices=stops,
                 center_times=(np.asarray(times)[starts] + np.asarray(times)[stops]) / 2,
                 alpha=alpha, n_perm=n_perm, min_units=min_units)
+
+    result['inference'] = inference
+    result['method_version'] = ('window_mean_directional_v2' if directional else 'window_mean_v1')
+    if directional:
+        result['directions'] = {
+            name: dict(pvalues=directional_p[name], significant=directional_p[name] <= alpha,
+                       null_max_t=directional_null[name], tails=1 if name == 'NwWd' else -1)
+            for name in directional_null}
+    return result

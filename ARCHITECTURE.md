@@ -1,3 +1,7 @@
+## 2026-10-18 — JIA-235 directional mean inference
+
+`stats.window_mean` owns opt-in separate-direction inference using one shared permutation ensemble. `window_mean_io` selects the appropriate directional view and records signed maximum-statistic nulls. Dataset drivers own method selection, snapshots and publication; visualization owns downstream refresh.
+
 ## 2026-10-18 — JIA-7 single-class response errors
 
 `rerp.design.reduce_response_error_nuisance(events, event_id, covariates, windows)` returns a non-mutating reduced covariate table and an auditable exact-alias report. Only Resp_err/resp_lex_err with equal windows and constant nonzero error weights are reduced; no target or generic rank pruning is performed.
