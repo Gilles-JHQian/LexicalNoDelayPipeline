@@ -1,3 +1,9 @@
+## Separate-direction inference (JIA-235, 2026-10-18)
+
+Set `inference="separate-directions"` to obtain `directions[NwWd|WdNw]` with `pvalues`, `significant`, `null_max_t` and `tails` (+1/-1). The upper null is max(t) across centers; the lower null is max(-t). Whole-window tests have one center. Both reuse the same Welch evaluations and saved mappings. Each direction controls centers within an electrode at alpha; there is no joint sign/electrode/task/window-family correction. Fixed support, token weights, conservative invalid draws and plus-one/tie conventions are unchanged.
+
+For backward compatibility the top-level pvalues/significant/null_max_abs_t retain the two-sided diagnostic. Directional consumers must use `directions`; the H5 writer does so automatically. H5 `method_version=window_mean_directional_v2`, `inference=separate-directions`, signed `tails` and `permutation_audit/null_max_t` identify the formal inference. Existing `null_max_abs_t` is explicitly diagnostic. Old default behavior remains unchanged.
+
 ## 2026-10-18 — JIA-235 exact 125 ms sliding support
 
 Rectangular windows now accept even sample counts. At 128 Hz, 16 samples

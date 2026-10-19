@@ -156,3 +156,64 @@ def test_125ms_even_center_h5_axis(tmp_path):
         np.testing.assert_allclose(np.diff(h['support_seconds'][:], axis=1), 15/128)
         assert np.isnan(h['pvals'][:, :7]).all()
         assert np.isnan(h['pvals'][:, 121:]).all()
+
+@pytest.mark.parametrize('width', [None, 16])
+def test_directional_shared_welch_matches_independent_scipy(tmp_path, monkeypatch, width):
+    from lexical_pipeline.stats import window_mean as module
+    rng = np.random.default_rng(213235)
+    data = rng.exponential(size=(11, 3, 25))
+    data[0, 1] = np.nan
+    labels = np.arange(11) < 4
+    times = np.arange(25) / 128
+    mappings = maps_for(11, 39)
+    options = dict(width_samples=width, n_perm=39, permutation_indices=mappings,
+                   channel_batch=2, permutation_batch=7)
+    calls = []
+    original = module._welch
+    def counted(*args):
+        calls.append(1)
+        return original(*args)
+    monkeypatch.setattr(module, '_welch', counted)
+    old = module.window_mean_permutation(data, times, labels, (0, times[-1]), **options)
+    old_calls = len(calls)
+    calls.clear()
+    result = module.window_mean_permutation(data, times, labels, (0, times[-1]),
+                                           inference='separate-directions', **options)
+    assert len(calls) == old_calls
+    np.testing.assert_array_equal(result['permutation_indices'], old['permutation_indices'])
+    np.testing.assert_allclose(result['pvalues'], old['pvalues'])
+    starts, stops = result['support_start_indices'], result['support_stop_indices']
+    direct = np.stack([data[..., a:b+1].mean(-1) for a, b in zip(starts, stops)], axis=-1)
+    observed = ttest_ind(direct[labels], direct[~labels], axis=0, equal_var=False,
+                         nan_policy='omit').statistic
+    shuffled = np.stack([ttest_ind(direct[labels[m]], direct[~labels[m]], axis=0,
+                          equal_var=False, nan_policy='omit').statistic for m in mappings])
+    for name, sign in [('NwWd', 1), ('WdNw', -1)]:
+        null = np.max(sign * shuffled, axis=-1)
+        target = sign * observed
+        expected = (1 + ((null[..., None] >= target) |
+                         np.isclose(null[..., None], target, rtol=1e-12, atol=0)).sum(0)) / 40
+        view = result['directions'][name]
+        np.testing.assert_allclose(view['null_max_t'], null, atol=1e-12)
+        np.testing.assert_allclose(view['pvalues'], expected)
+        with h5py.File(tmp_path / (name + '.h5'), 'w') as h:
+            write_window_mean_stats(h, result, times, ['a', 'b', 'c'], name)
+            assert h.attrs['tails'] == sign
+            assert h.attrs['method_version'] == 'window_mean_directional_v2'
+            np.testing.assert_allclose(h['permutation_audit/null_max_t'][:], null, atol=1e-12)
+            actual = h['pvals'][:] if width is None else h['window_pvals'][:]
+            np.testing.assert_allclose(actual, expected[:, 0] if width is None else expected)
+    reverse = module.window_mean_permutation(data, times, ~labels, (0, times[-1]),
+                                             inference='separate-directions', **options)
+    np.testing.assert_allclose(result['directions']['NwWd']['pvalues'],
+                               reverse['directions']['WdNw']['pvalues'])
+
+
+def test_directional_invalid_null_is_conservative():
+    data = np.random.default_rng(3).normal(size=(6, 2, 7))
+    data[2:, 0] = np.nan
+    result = window_mean_permutation(data, np.arange(7.), np.arange(6) < 3, (0, 6),
+        n_perm=99, permutation_indices=maps_for(6), inference='separate-directions')
+    for view in result['directions'].values():
+        assert np.isinf(view['null_max_t'][:, 0]).all()
+        assert np.isnan(view['pvalues'][0]).all()

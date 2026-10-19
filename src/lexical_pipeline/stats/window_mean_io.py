@@ -15,6 +15,10 @@ def write_window_mean_stats(handle, result, times, ch_names, direction):
     if direction not in ('NwWd', 'WdNw'):
         raise ValueError('direction must be NwWd or WdNw')
     sign = 1 if direction == 'NwWd' else -1
+    common = result
+    directional = result.get('inference') == 'separate-directions'
+    if directional:
+        result = dict(result, **result['directions'][direction])
     effect = sign * result['effect']
     mask = result['significant'] & (effect > 0)
     names = np.asarray(ch_names, dtype=object)
@@ -32,6 +36,11 @@ def write_window_mean_stats(handle, result, times, ch_names, direction):
                         invalid_null_policy='count as infinite max statistic; never drop failed draws',
                         pvals_kind='two-sided absolute Welch t; maximum over tested centers',
                         multiplicity='within channel over centers and signs; no cross-channel/task/window/scale correction')
+    if directional:
+        handle.attrs.update(tails=sign, method_version=common['method_version'],
+                            inference='separate-directions',
+                            pvals_kind='one-sided Welch t; maximum over tested centers within this direction',
+                            multiplicity='within channel over centers separately per direction; no cross-direction/channel/task/window/scale correction')
     for name, values in [('effect', effect), ('statistic', sign * result['statistic']),
                          ('n_nonword_units', result['n_positive']), ('n_word_units', result['n_negative'])]:
         handle.create_dataset(name, data=values[:, 0] if result['method'] == 'whole' else values)
@@ -67,5 +76,9 @@ def write_window_mean_stats(handle, result, times, ch_names, direction):
     for name in ('unit_ids', 'unit_blocks'):
         audit.create_dataset(name, data=np.asarray(result[name], dtype=str).astype(object), dtype=strings)
     audit.create_dataset('n_valid_permutations', data=result['null_valid'].sum(axis=0))
+    if directional:
+        audit.create_dataset('null_max_t', data=result['null_max_t'], compression='gzip')
+        audit.attrs['null_max_t_direction'] = direction
+        audit.attrs['null_max_abs_t_role'] = 'shared two-sided diagnostic only; not used for directional inference'
     audit.attrs['statistic_direction'] = 'group 1 minus group 0 (Nonword minus Word), shared by both files'
     return list(names[mask.any(axis=1)])
