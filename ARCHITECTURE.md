@@ -1,3 +1,12 @@
+## 2026-10-19 — JIA-246 canonical anatomical ROI map
+
+`preprocess.parcellation.load_roi_mapping()` owns validated a2009s fine-to-gross
+mapping. Version a2009s-gross-v2 separates ITS/STS/ITG, adds current aseg aliases,
+and stamps new CSVs; hemisphere derives directly from fine-label prefixes.
+`decoding.parc_utils` retains ITS and drops subcortical/callosal aliases consistently
+in coarse mode. No implicit old-result relabeling or sphere policy change.
+See `docs/parcellation.md` for full contracts and known audit findings.
+
 ## 2026-10-18 — JIA-235 directional mean inference
 
 `stats.window_mean` owns opt-in separate-direction inference using one shared permutation ensemble. `window_mean_io` selects the appropriate directional view and records signed maximum-statistic nulls. Dataset drivers own method selection, snapshots and publication; visualization owns downstream refresh.
