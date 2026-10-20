@@ -11,8 +11,8 @@ HG(L),ctx_lh_S_temporal_transverse
 HG(R),ctx_rh_S_temporal_transverse
 STS(L),ctx_lh_S_temporal_sup
 STS(R),ctx_rh_S_temporal_sup
-STS(L),ctx_lh_S_temporal_inf
-STS(R),ctx_rh_S_temporal_inf
+ITS(L),ctx_lh_S_temporal_inf
+ITS(R),ctx_rh_S_temporal_inf
 MTG(L),ctx_lh_G_temporal_middle
 MTG(R),ctx_rh_G_temporal_middle
 ITG(L),ctx_lh_G_temporal_inf
@@ -73,8 +73,6 @@ sOccG(L),ctx_lh_G_occipital_sup
 sOccG(R),ctx_rh_G_occipital_sup
 mOccG(L),ctx_lh_G_occipital_middle
 mOccG(R),ctx_rh_G_occipital_middle
-iOccG(L),ctx_lh_G_occipital_inf
-iOccG(R),ctx_rh_G_occipital_inf
 iOccGs(L),ctx_lh_G_and_S_occipital_inf
 iOccGs(R),ctx_rh_G_and_S_occipital_inf
 Cun(L),ctx_lh_G_cuneus
@@ -175,3 +173,12 @@ WM,WM-hypointensities
 CC,CC_Posterior
 CP(L),Left-choroid-plexus
 CP(R),Right-choroid-plexus
+# Current aseg names; retain Thalamus-Proper above as legacy aliases.
+Thal(L),Left-Thalamus
+Thal(R),Right-Thalamus
+Pallidum(L),Left-Pallidum
+Pallidum(R),Right-Pallidum
+CC,CC_Anterior
+CC,CC_Mid_Anterior
+CC,CC_Central
+CC,CC_Mid_Posterior

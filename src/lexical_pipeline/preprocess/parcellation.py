@@ -13,8 +13,8 @@ Two ROI-assignment methods are available via ``roi_method``:
     as in the reference) with ``mix=True``.
 
 ``'sphere'`` (default: 3 mm)
-    Majority vote over a ``radius_mm`` spherical neighborhood in voxel space,
-    reproducing the original MATLAB-compatible pipeline (``center`` /
+    Center-prioritized assignment over a ``radius_mm`` spherical neighborhood
+    in voxel space, retaining the legacy policy (``center`` /
     ``label`` / ``fraction`` / 2nd / 3rd columns, ``'Intersection'`` marking).
 
 Both methods write the same key columns -- ``center``, ``label``, ``roi``,
@@ -46,6 +46,32 @@ logging.basicConfig(
     stream=sys.stdout,
 )
 logger = logging.getLogger(__name__)
+
+
+ROI_MAPPING_VERSION = 'a2009s-gross-v2'
+
+
+def load_roi_mapping(path=None):
+    """Load the canonical fine-to-gross map, rejecting missing/duplicate rows.
+
+    v2 separates inferior temporal sulcus (ITS) from superior temporal sulcus
+    (STS), and recognizes current aseg thalamus/pallidum/callosal names.
+    Existing parcellation CSVs are never relabelled by this loader.
+    """
+    path = path or (_pkg_files("lexical_pipeline.data") / "a2009s.csv")
+    table = pd.read_csv(path, comment='#', dtype=str)
+    required = ['atlas_label', 'gross_label']
+    if not set(required).issubset(table.columns):
+        raise ValueError(f"ROI mapping lacks required columns: {path}")
+    if table[required].isna().any().any():
+        raise ValueError(f"ROI mapping contains empty labels: {path}")
+    for column in required:
+        table[column] = table[column].str.strip()
+        if table[column].eq('').any():
+            raise ValueError(f"ROI mapping contains empty labels: {path}")
+    if table['atlas_label'].duplicated().any():
+        raise ValueError(f"ROI mapping contains duplicate atlas labels: {path}")
+    return dict(zip(table['atlas_label'], table['gross_label']))
 
 
 def load_parcellation(bids_root, reference, *, processing='3mm',
@@ -279,9 +305,9 @@ def _hemisphere(labels):
     hemis = set()
     for label in labels:
         lower = str(label).lower()
-        if lower.startswith("ctx_lh_") or lower.startswith("left-"):
+        if lower.startswith(("ctx_lh_", "ctx-lh-", "left-")):
             hemis.add("L")
-        elif lower.startswith("ctx_rh_") or lower.startswith("right-"):
+        elif lower.startswith(("ctx_rh_", "ctx-rh-", "right-")):
             hemis.add("R")
     if len(hemis) == 1:
         return next(iter(hemis))
@@ -457,7 +483,11 @@ def _assign_center(
 
 def _assign_sphere(elec_tsv, atlas_img, atlas_data, id_to_name, atlas_to_gross,
                    radius_mm, units='auto'):
-    """Legacy MATLAB-compatible spherical-neighborhood majority vote."""
+    """Legacy center-prioritized spherical assignment (not a pure majority vote).
+
+    Uses voxel distances, requiring the production 1 mm isotropic geometry.
+    See docs/parcellation.md for known policy limitations and migration scope.
+    """
     names = elec_tsv["name"].values
 
     # -------------------------------------------------------------------------
@@ -467,15 +497,8 @@ def _assign_sphere(elec_tsv, atlas_img, atlas_data, id_to_name, atlas_to_gross,
     # isotropic voxels, so a radius in mm is equal to a radius in voxels.
     r_vox = int(np.ceil(radius_mm))
 
-    # "Bad" labels that should be avoided when picking the final label.
-    # IMPORTANT: This list MUST match the behavior of gen_labels/_pick_label
-    # in the original MATLAB/Python code:
-    #   - Center label is checked with EXACT string equality
-    #   - Voted labels are checked with SUBSTRING matching
-    # Only these four words are considered bad for the center; e.g.
-    # "Right-Cerebral-White-Matter" is *not* in this tuple and therefore
-    # treated as "good" for the center label, which is crucial to exactly
-    # reproduce the MATLAB validation CSVs.
+    # Both the center and candidate votes use substring exclusion. A valid
+    # center wins even when a different label has more neighborhood support.
     bad_words = ('Unknown', 'unknown', 'hypointensities', 'White-Matter')
     for idx, row in elec_tsv.iterrows():
         ras = np.array([row['x'], row['y'], row['z']], dtype=float)
@@ -555,22 +578,9 @@ def _assign_sphere(elec_tsv, atlas_img, atlas_data, id_to_name, atlas_to_gross,
             # -----------------------------------------------------------------
             # _pick_label logic (faithful reimplementation)
             # -----------------------------------------------------------------
-            # We mimic the behavior of gen_labels/_pick_label from the
-            # original pipeline:
-            #   1) If the *center* label is NOT a bad word (EXACT match),
-            #      we immediately return the center label.
-            #   2) Otherwise, we iterate over the sphere vote labels (in
-            #      order of frequency) and pick the first label that:
-            #         - does NOT contain any bad_word as a SUBSTRING, and
-            #         - has fraction > 5% of the sphere.
-            #   3) If no such label is found, we fall back to the center
-            #      label even if it is a bad label.
-            #
-            # Critically, the center label uses EXACT membership in
-            # `bad_words`, while the votes use substring matching. This
-            # asymmetry is what allows labels like "Right-Cerebral-White-Matter"
-            # to be accepted as a center label but rejected as a vote label,
-            # matching the MATLAB behavior exactly.
+            # Legacy policy: keep a valid center; otherwise choose the most
+            # frequent acceptable atlas label with >5% support. Final retention
+            # below still requires >=20%. No ROI-level aggregation is performed.
             percent_thresh = 0.05
             center_is_bad = any(bw in center_name for bw in bad_words)  # SUBSTRING match for center
 
@@ -593,10 +603,7 @@ def _assign_sphere(elec_tsv, atlas_img, atlas_data, id_to_name, atlas_to_gross,
                     label_name = id_to_name.get(label_id, str(label_id)) if id_to_name else str(label_id)
                     label_frac = counts[sort_i] / len(valid_labels)
 
-                    # We reject voted labels that *contain* any bad word
-                    # as a substring (different from the exact-match check
-                    # used for the center label above), and we require that
-                    # the label occupies at least 5% of the sphere.
+                    # The same substring rule applies to center and votes.
                     if not any(bad_word in label_name for bad_word in bad_words) and label_frac > percent_thresh:
                         primary_name = label_name
                         frac = label_frac
@@ -646,9 +653,11 @@ def _assign_sphere(elec_tsv, atlas_img, atlas_data, id_to_name, atlas_to_gross,
         # Determine final ROI label with intersection detection
         # -----------------------------------------------------------------
         # Logic:
-        # 1. Default to Unknown if top1 fraction < 0.3
-        # 2. Keep top1 if 2nd/3rd are Unknown or contain White-Matter
-        # 3. Mark as Intersection if 2nd/3rd have different ROI and fraction > 0.15
+        # 1. Unknown if the chosen label has <20% of sphere voxels.
+        # 2. Inspect raw vote ranks 2/3, ignoring Unknown/White-Matter.
+        # 3. Intersection if a different ROI has >80% of chosen-label support.
+        # Known limitation: rank 1 is omitted even when the chosen center is
+        # not the vote winner. Preserve this policy pending a versioned migration.
 
         def get_roi_name(label):
             """Get ROI name from atlas label using mapping."""
@@ -683,7 +692,7 @@ def _assign_sphere(elec_tsv, atlas_img, atlas_data, id_to_name, atlas_to_gross,
                 # Get ROI for this label
                 other_roi = get_roi_name(other_label)
 
-                # Check if different ROI and fraction > 0.15
+                # Compare with 80% of the chosen label's support.
                 if other_roi != top1_roi and other_frac > frac * 0.8:
                     is_intersection = True
                     break
@@ -697,8 +706,7 @@ def _assign_sphere(elec_tsv, atlas_img, atlas_data, id_to_name, atlas_to_gross,
         elec_tsv.at[idx, 'roi'] = final_roi
 
         # Determine hemisphere from primary_name (even if marked as Intersection)
-        roi_label_full = atlas_to_gross.get(primary_name, primary_name)
-        hemi = roi_label_full.split('(')[1].split(')')[0] if '(' in roi_label_full and ')' in roi_label_full else 'unknown'
+        hemi = _hemisphere([primary_name])
         elec_tsv.at[idx, 'hemi'] = hemi
 
         logger.info(f"{nm}: final_label={final_label}, final_roi={final_roi}")
@@ -736,7 +744,7 @@ def main(
         the electrode location only and matches the standalone reference
         pipeline; under ``ref="bipolar"`` it also labels the two endpoint
         contacts and merges the three via :func:`consensus_roi`.
-        ``"sphere"`` (default, 3 mm) is the legacy neighborhood majority vote.
+        ``"sphere"`` (default, 3 mm) is the legacy center-prioritized rule.
     radius_mm : float
         Radius of the spherical neighborhood (in mm/voxels) for majority
         voting around each electrode. Only used when ``roi_method="sphere"``.
@@ -814,21 +822,13 @@ def main(
     # -------------------------------------------------------------------------
     # 4. Load ROI mapping (atlas_label -> gross_label)
     # -------------------------------------------------------------------------
-    # We optionally map fine-grained atlas labels to a smaller set of
+    # Map fine-grained atlas labels to a smaller set of
     # "gross" ROIs using a2009s.csv, e.g.:
     #   ctx_lh_G_front_inf-Opercular -> IFG (L)
-    # If the mapping file is missing, we simply fall back to using atlas
-    # labels directly as ROI labels.
-    atlas_to_gross = {}
-    mapping_path = str(_pkg_files("lexical_pipeline.data") / "a2009s.csv")
-    if os.path.isfile(mapping_path):
-        try:
-            mapping_df = pd.read_csv(mapping_path)
-            # Create dictionary: atlas_label -> gross_label
-            atlas_to_gross = dict(zip(mapping_df['atlas_label'], mapping_df['gross_label']))
-            logger.info(f"Loaded ROI mapping from {mapping_path} with {len(atlas_to_gross)} entries")
-        except Exception as e:
-            logger.info(f"Failed to load mapping {mapping_path}: {e}")
+    # Missing or malformed mappings are errors; do not silently publish a
+    # table that mixes fine labels with gross ROIs.
+    atlas_to_gross = load_roi_mapping()
+    logger.info(f"Loaded {ROI_MAPPING_VERSION} with {len(atlas_to_gross)} entries")
 
     # -------------------------------------------------------------------------
     # 5. Assign an ROI to every electrode
@@ -869,6 +869,7 @@ def main(
         check=False
     )
     save_path.mkdir(exist_ok=True)
+    elec_tsv['mapping_version'] = ROI_MAPPING_VERSION
     elec_tsv.to_csv(save_path, index=False)
     logger.info(f"Saved parcellated electrodes to {save_path}")
 

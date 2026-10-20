@@ -6,7 +6,7 @@ downstream. Two schemes:
 - 'fine' (default; current behavior): SMC = PrG + PoG + Subcentral, and
   INS is split into AIC / PIC by coordinate + sub-label.
 - 'coarse_lobe': lobe-level partition. Temporal labels stay individual
-  (STG/HG/STS/MTG/ITG/TP), the rest collapse into Frontal / Parietal /
+  (STG/HG/STS/ITS/MTG/ITG/TP), the rest collapse into Frontal / Parietal /
   Occipital / SMC / INS / Cingulate, with non-cortical and MTL labels
   routed to 'DROP'.
 """
@@ -54,7 +54,7 @@ COARSE_LOBE_MAP = {
     },
     'Cingulate': {'CG', 'CGs'},
     # INS is left as 'INS' under coarse_lobe (no AIC/PIC split).
-    # Temporal labels untouched: STG, HG, STS, MTG, ITG, TP.
+    # Temporal labels untouched: STG, HG, STS, ITS, MTG, ITG, TP.
 }
 
 COARSE_DROP = {
@@ -62,11 +62,12 @@ COARSE_DROP = {
     'Unknown', 'Intersection', 'UNMAPPED',
     'Left-Cerebral-White-Matter', 'Right-Cerebral-White-Matter',
     'WM', 'CC', 'CC_Anterior', 'CC_Posterior',
+    'CC_Central', 'CC_Mid_Anterior', 'CC_Mid_Posterior',
     'LatV', 'InfLatV', 'CP',
     'BrainStem', 'Cb',
     'Sylvian',
     'Thal', 'Put', 'Caud', 'Pallidum', 'VDC',
-    'Left-Thalamus', 'Right-Thalamus', 'Left-Pallidum',
+    'Left-Thalamus', 'Right-Thalamus', 'Left-Pallidum', 'Right-Pallidum',
 }
 
 
