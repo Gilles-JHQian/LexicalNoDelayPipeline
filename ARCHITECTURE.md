@@ -358,7 +358,7 @@ methods, selected by `roi_method`.
 - **`tkr_ras_to_voxel(tkr_ras_mm, image)`** — exact FreeSurfer surface-RAS (tkRAS,
   mm) → continuous voxel IJK via the volume header's `inv(vox2ras_tkr)` (no
   hardcoded conform constants).
-- **`consensus_roi(labels, atlas_to_gross)` → `(roi, mix)`** — merge spatially
+- **`consensus_roi(labels, atlas_to_gross)` → `(roi, mix)`** — legacy helper; current center passes one label only. Merge spatially
   ordered a2009s labels into one gross ROI. White matter / Unknown /
   hypointensity labels never win; ≥2 distinct tissue ROIs give a joined
   `"A–B"` name with `mix=True`; all-WM gives `WM`, otherwise `Unknown`.
@@ -369,19 +369,18 @@ methods, selected by `roi_method`.
   no blind A/B substitution. Electrode units come from the matching
   `coordsystem.json` (`m`/`mm`) rather than per-contact magnitude guesses.
   - **`roi_method='center'` (explicit opt-in)** — sample the atlas at the electrode
-    location only, matching the standalone reference pipeline
-    (`reference/parcellation.py`) label-for-label. `ref='car'`: one center
-    voxel per contact. `ref='bipolar'`: the two endpoint contacts are read
-    from the `clean` derivative, labelled alongside the stored midpoint, and
-    merged with `consensus_roi` (the stored midpoint is validated against the
-    endpoints to 1e-9 mm). Extra columns: `mix`, `contact_1`,
+    location only: one contact voxel for CAR, stored midpoint voxel for bipolar.
+    ROI and hemisphere use that voxel alone; WM/Unknown stay WM/Unknown and
+    mix=False. Bipolar endpoints from the clean derivative are labelled only
+    for QC (stored midpoint validated against endpoints to 1e-9 mm).
+    Extra columns: assignment_method=center-voxel-v2, `mix`, `contact_1`,
     `contact_1_label`, `contact_2`, `contact_2_label`, `endpoint_source`.
     Which endpoints belong to a bipolar channel comes from the **pair sidecar**
     written by `save_bipolar_derivative`, falling back to parsing the channel
     name for derivatives built before it existed. A sidecar that disagrees with
     `electrodes.tsv` is an error, never a silent fallback; a name that is not
     `<subject>_<shank><n1>-<n2>` is an error rather than a guess.
-  - **`roi_method='sphere'` (default, `radius_mm=3.0`)** — majority vote over a `radius_mm`
+  - **`roi_method='sphere'` (default, `radius_mm=3.0`)** — center-prioritized selection over a `radius_mm`
     neighborhood in voxel space, the original MATLAB-compatible behavior
     (`fraction` / `2nd`–`3rd label` columns, `'Intersection'` marking).
     **No bipolar branch**: it takes no `ref`/`subject`/`bids_root`, votes around
