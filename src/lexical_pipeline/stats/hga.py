@@ -271,7 +271,7 @@ def windowed_cluster_with_extent(
 def zscore_against_baseline(task_epochs, baseline_epochs, *,
                             outlier_removal=True, outlier_window=None,
                             thresh=10.0, sustained_thresh=8.0, copy=False,
-                            return_qc=False):
+                            return_qc=False, error_tags=None):
     """Normalize against clean pre-Cue power and optionally remove outlier cells.
 
     The historical IEEG rescale operation is retained: pool baseline trials and
@@ -297,8 +297,9 @@ def zscore_against_baseline(task_epochs, baseline_epochs, *,
                                            clean_baseline_epochs,
                                            clean_baseline_mask)
 
+    baseline_policy = {} if error_tags is None else {'error_tags': error_tags}
     original_baseline = baseline_epochs
-    baseline_epochs = clean_baseline_epochs(baseline_epochs).copy().pick('data')
+    baseline_epochs = clean_baseline_epochs(baseline_epochs, **baseline_policy).copy().pick('data')
     picks = _picks_to_idx(task_epochs.info, 'data', 'all', (), allow_empty=False)
     names = [task_epochs.ch_names[i] for i in picks]
     if names != baseline_epochs.ch_names:
@@ -329,7 +330,7 @@ def zscore_against_baseline(task_epochs, baseline_epochs, *,
             'policy_version': NOISY_BASELINE_POLICY,
             'original_trial_n': len(original_baseline),
             'retained_trial_n': len(baseline_epochs),
-            'keep_mask': clean_baseline_mask(original_baseline.metadata['resp_annotation']),
+            'keep_mask': clean_baseline_mask(original_baseline.metadata['resp_annotation'], **baseline_policy),
             'axes': used_axes, 'original_axes': original_axes,
             'ddof': 1, 'reduce_axes': [0, 2], 'mean': mean, 'sd': sd,
             'finite_n': finite_n, 'valid_channel': valid, 'reason': reasons,
@@ -374,7 +375,7 @@ PRESERVE_SUPPORT_POLICY = 'hga-normalization-preserve-support-v1'
 
 
 def zscore_preserving_support(task_epochs, baseline_epochs, canonical_epochs, *,
-                              canonical_sha256):
+                              canonical_sha256, error_tags=None):
     """Validate normalization and repair pathology without changing old policy.
 
     Return ``(candidate, qc)``; all three inputs are protected. The candidate
@@ -392,7 +393,7 @@ def zscore_preserving_support(task_epochs, baseline_epochs, canonical_epochs, *,
         raise ValueError('A verified lowercase canonical SHA256 is required')
     raw, _, raw_qc = zscore_against_baseline(
         task_epochs, baseline_epochs, copy=True, outlier_removal=False,
-        return_qc=True)
+        return_qc=True, error_tags=error_tags)
     candidate = canonical_epochs.copy().pick('data')
     a, b = raw.get_data(copy=False), candidate.get_data(copy=False)
     metadata_equal = (raw.metadata is None and candidate.metadata is None) or (

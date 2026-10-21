@@ -1,3 +1,7 @@
+## JIA-248 activation adapter
+
+`stats.activation_cluster.activation_cluster_permutation` retains pre-Cue sample trajectories with historical time-axis padding and delegates unequal-n, fixed support, ranks, background handling and plus-one cluster inference to `temporal_cluster`. No baseline averaging or cross-channel correction. HGA normalization accepts `error_tags` for Delay metadata.
+
 ## 2026-10-19 — JIA-246 canonical anatomical ROI map
 
 `preprocess.parcellation.load_roi_mapping()` owns validated a2009s fine-to-gross
