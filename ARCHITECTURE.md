@@ -1,3 +1,10 @@
+## 2026-10-21 — JIA-246 midpoint-only center parcellation
+
+Center assignment uses the contact voxel (CAR) or stored pair midpoint voxel
+(bipolar), with assignment_method=center-voxel-v2. Endpoint fields remain QC;
+ROI/hemisphere cannot be rescued or mixed by endpoints. Historical center tables
+and frozen models require explicit regeneration; default 3mm sphere is unchanged.
+
 ## JIA-248 activation adapter
 
 `stats.activation_cluster.activation_cluster_permutation` retains pre-Cue sample trajectories with historical time-axis padding and delegates unequal-n, fixed support, ranks, background handling and plus-one cluster inference to `temporal_cluster`. No baseline averaging or cross-channel correction. HGA normalization accepts `error_tags` for Delay metadata.

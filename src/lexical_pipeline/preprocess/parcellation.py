@@ -3,14 +3,12 @@
 Two ROI-assignment methods are available via ``roi_method``:
 
 ``'center'`` (explicit opt-in)
-    Sample the atlas at the electrode location only -- no neighborhood. This is
-    the algorithm used by the standalone reference pipeline
-    (``reference/parcellation.py``): for ``ref='car'`` one center voxel per
-    contact; for ``ref='bipolar'`` three voxels (Contact 1, midpoint,
-    Contact 2) merged by :func:`consensus_roi`. White matter, Unknown, and
-    hypointensity labels never win the ROI decision; two or more distinct
-    tissue ROIs along a bipolar pair produce a joined ``"A–B"`` ROI (en dash,
-    as in the reference) with ``mix=True``.
+    Assign the sampled center voxel: contact location for CAR, stored pair
+    midpoint for bipolar. Endpoint labels are retained only for localization QC;
+    they never affect ROI or hemisphere. White matter stays WM and Unknown /
+    hypointensity stays Unknown. No mixed ROI is emitted. New center tables carry
+    assignment_method="center-voxel-v2" to distinguish historical three-point
+    consensus tables, which must be regenerated explicitly.
 
 ``'sphere'`` (default: 3 mm)
     Center-prioritized assignment over a ``radius_mm`` spherical neighborhood
@@ -49,6 +47,7 @@ logger = logging.getLogger(__name__)
 
 
 ROI_MAPPING_VERSION = 'a2009s-gross-v2'
+CENTER_ASSIGNMENT_METHOD = 'center-voxel-v2'
 
 
 def load_roi_mapping(path=None):
@@ -273,7 +272,7 @@ def _roi_kind(roi, label):
 
 
 def consensus_roi(labels, atlas_to_gross):
-    """Return a gross ROI for a set of sampled labels and whether it is mixed.
+    """Legacy consensus helper; current center assignment passes one label only.
 
     ``labels`` must be in spatial order -- for a bipolar pair, Contact 1,
     midpoint, Contact 2 -- so cross-ROI names are deterministic. White matter,
@@ -389,8 +388,9 @@ def _assign_center(
 
     For ``ref='car'`` this is a single center voxel per contact. For
     ``ref='bipolar'`` the two endpoint contacts are read from the ``clean``
-    derivative and labelled alongside the stored midpoint, then merged with
-    :func:`consensus_roi`.
+    derivative for midpoint consistency and endpoint-label QC only. The stored
+    midpoint alone determines ROI and hemisphere; no endpoint rescue or mixed
+    assignment is applied.
     """
     contact_lookup = None
     endpoints = {}
@@ -445,8 +445,9 @@ def _assign_center(
             label_1, label_2 = center, ''
             labels = [center]
 
-        roi, mix = consensus_roi(labels, atlas_to_gross)
-        hemi = _hemisphere(labels)
+        # Endpoint labels are QC only, even when the midpoint is WM/Unknown.
+        roi, mix = consensus_roi([center], atlas_to_gross)
+        hemi = _hemisphere([center])
         records.append({
             'center': center,
             # Keep the a2009s label in `label` so decoding.parc_utils can still
@@ -454,6 +455,7 @@ def _assign_center(
             'label': center,
             'roi': roi,
             'mix': bool(mix),
+            'assignment_method': CENTER_ASSIGNMENT_METHOD,
             'hemi': hemi,
             'contact_1': contact_1,
             'contact_1_label': label_1,
@@ -741,9 +743,9 @@ def main(
         to read the electrodes.tsv ("clean" for car, "bipolar" for bipolar).
     roi_method : {"center", "sphere"}
         How the ROI is decided. ``"center"`` (explicit opt-in) samples the atlas at
-        the electrode location only and matches the standalone reference
-        pipeline; under ``ref="bipolar"`` it also labels the two endpoint
-        contacts and merges the three via :func:`consensus_roi`.
+        the contact location (CAR) or stored midpoint (bipolar) only. Bipolar
+        endpoint labels are retained for QC, not used to choose ROI/hemisphere.
+        No mixed labels are generated; assignment_method is center-voxel-v2.
         ``"sphere"`` (default, 3 mm) is the legacy center-prioritized rule.
     radius_mm : float
         Radius of the spherical neighborhood (in mm/voxels) for majority
