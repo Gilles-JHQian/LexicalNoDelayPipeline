@@ -44,9 +44,15 @@ ROI values, not all non-neural tissue. Do not interpret its no-WM gate as a
 center-grey-matter criterion. Coarse dropping and anatomical labeling are
 separate policies.
 
-Bipolar sphere uses only the stored midpoint. Opt-in center mode samples both
-endpoints and midpoint and can emit mixed ROI strings. Switching methods changes
-the estimand; it is not a radius change. Native y=0 insula splitting in decoding
+Bipolar sphere uses the stored midpoint plus its neighborhood. Opt-in center
+mode now assigns only the stored midpoint voxel (assignment_method=center-voxel-v2).
+Endpoint labels and midpoint consistency checks are retained as QC, but cannot
+change ROI or hemisphere. WM remains WM; Unknown/hypointensity remains Unknown;
+mix is always False. CAR keeps its single-contact rule. The prior center mode
+used three-point consensus and could emit mixed ROI strings: historical files
+and frozen models are not silently migrated. Regenerate center tables in an
+explicit result root and pin assignment_method before reusing them for analysis.
+Switching sphere to center changes the estimand; it is not a radius change. Native y=0 insula splitting in decoding
 is a subject-space heuristic, not a registered common anatomical boundary.
 
 Coordinates are interpreted as native FreeSurfer tkRAS; production sidecars

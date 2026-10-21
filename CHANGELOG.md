@@ -1,3 +1,11 @@
+## 2026-10-21 — JIA-246 midpoint-only center assignment
+
+User-requested center change: choose ROI and hemisphere from the stored bipolar
+midpoint only; retain WM/Unknown and emit no mixed ROI. Preserve endpoint labels
+and midpoint consistency as QC. Stamp center-voxel-v2 independently of anatomical
+mapping version. CAR assignments and sphere behavior remain unchanged; existing
+CSV/model files are not automatically relabelled. Branch fix/jia246-center-midpoint.
+
 ## 2026-10-21 — JIA-248 Delay activation compatibility
 
 Add activation adapter preserving legacy baseline time padding while reusing repaired temporal inference without trial-count resampling. HGA normalization accepts explicit dataset response-error vocabulary; default behavior unchanged.
