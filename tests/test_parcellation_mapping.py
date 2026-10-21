@@ -47,7 +47,7 @@ def test_inferior_sulcus_is_not_superior_sulcus_or_inferior_gyrus(hemi):
     ('ctx_lh_G_temporal_inf', 'ITG', 'L'),
     ('Left-Thalamus', 'Thal', 'L'),
     ('Right-Pallidum', 'Pallidum', 'R'),
-    ('Right-Cerebral-White-Matter', 'Right-Cerebral-White-Matter', 'R'),
+    ('Right-Cerebral-White-Matter', 'Unknown', 'unknown'),
 ])
 def test_sphere_anatomy_in_homogeneous_atlas(label, roi, hemi):
     data = np.ones((9, 9, 9), dtype=np.int32)
@@ -55,7 +55,7 @@ def test_sphere_anatomy_in_homogeneous_atlas(label, roi, hemi):
     xyz = nib.affines.apply_affine(image.header.get_vox2ras_tkr(), [4, 4, 4])
     table = pd.DataFrame([dict(name='contact', x=xyz[0], y=xyz[1], z=xyz[2])])
     result = p._assign_sphere(table, image, data, {1: label}, p.load_roi_mapping(), 3, 'mm')
-    assert result.loc[0, 'label'] == label
+    assert result.loc[0, 'label'] == ('Unknown' if roi == 'Unknown' else label)
     assert result.loc[0, 'roi'] == roi
     assert result.loc[0, 'hemi'] == hemi
 

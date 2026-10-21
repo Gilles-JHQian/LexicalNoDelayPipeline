@@ -1,3 +1,12 @@
+## 2026-10-21 — JIA-246 gross-ROI sphere plurality
+
+Sphere now pools fine labels by gross ROI and hemisphere before ranking; no
+center preference. Whole-sphere fractions, >=20% support, runner-up >80% winner
+for Intersection. WM/Unknown/hypointensity are excluded candidates but remain
+in the denominator. No eligible group yields Unknown. Version/radius/pooled
+ranking are recorded; representative fine label supports downstream INS split.
+3mm means radius 3 mm. Center-voxel-v2 is unchanged. See docs/parcellation.md.
+
 ## 2026-10-21 — JIA-246 midpoint-only center parcellation
 
 Center assignment uses the contact voxel (CAR) or stored pair midpoint voxel
@@ -380,9 +389,11 @@ methods, selected by `roi_method`.
     name for derivatives built before it existed. A sidecar that disagrees with
     `electrodes.tsv` is an error, never a silent fallback; a name that is not
     `<subject>_<shank><n1>-<n2>` is an error rather than a guess.
-  - **`roi_method='sphere'` (default, `radius_mm=3.0`)** — center-prioritized selection over a `radius_mm`
-    neighborhood in voxel space, the original MATLAB-compatible behavior
-    (`fraction` / `2nd`–`3rd label` columns, `'Intersection'` marking).
+  - **`roi_method='sphere'` (default, `radius_mm=3.0`)** — pool eligible fine
+    labels by gross ROI and hemisphere, choose the highest whole-sphere share
+    (>=20%), and mark Intersection if runner-up >80% of winner. Center has no
+    priority. fraction is pooled; raw 2nd/3rd label columns remain diagnostic.
+    Version sphere-gross-majority-v3; radius is in mm, not diameter.
     **No bipolar branch**: it takes no `ref`/`subject`/`bids_root`, votes around
     the stored midpoint only, and emits none of the endpoint columns. Under
     `ref='bipolar'` it runs, but produces a structurally different table from
