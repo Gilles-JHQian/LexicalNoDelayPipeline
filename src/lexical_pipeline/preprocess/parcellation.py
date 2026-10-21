@@ -11,9 +11,10 @@ Two ROI-assignment methods are available via ``roi_method``:
     consensus tables, which must be regenerated explicitly.
 
 ``'sphere'`` (default: 3 mm)
-    Center-prioritized assignment over a ``radius_mm`` spherical neighborhood
-    in voxel space, retaining the legacy policy (``center`` /
-    ``label`` / ``fraction`` / 2nd / 3rd columns, ``'Intersection'`` marking).
+    Pool fine labels by gross ROI and hemisphere within radius_mm, then choose
+    the largest eligible share. Fractions use all sphere voxels. Minimum share
+    is 20%; a runner-up >80% of the winner yields Intersection. WM/Unknown/
+    hypointensity cannot compete. The center label is diagnostic only.
 
 Both methods write the same key columns -- ``center``, ``label``, ``roi``,
 ``hemi`` -- so ``decoding.parc_utils`` (which keys off ``roi`` and the a2009s
@@ -48,6 +49,7 @@ logger = logging.getLogger(__name__)
 
 ROI_MAPPING_VERSION = 'a2009s-gross-v2'
 CENTER_ASSIGNMENT_METHOD = 'center-voxel-v2'
+SPHERE_ASSIGNMENT_METHOD = 'sphere-gross-majority-v3'
 
 
 def load_roi_mapping(path=None):
@@ -483,236 +485,98 @@ def _assign_center(
     return elec_tsv
 
 
+def _sphere_gross_vote(voxel_labels, id_to_name, atlas_to_gross):
+    """Pool fine labels by (gross ROI, hemisphere), then rank eligible ROIs.
+
+    All fractions use the entire sampled sphere as denominator. WM, Unknown
+    and hypointensity do not compete. A missing eligible winner or support below
+    20% yields Unknown; runner-up support >80% of the winner yields Intersection.
+    The most common fine label inside the winner is retained for downstream
+    sub-label readers. Ties are deterministic and never favor the center voxel.
+    """
+    ids, counts = np.unique(voxel_labels, return_counts=True)
+    total = int(counts.sum())
+    if not total:
+        raise ValueError('Cannot assign an empty sphere')
+    raw = sorted([(int(n), int(i), id_to_name.get(int(i), str(int(i))))
+                  for i, n in zip(ids, counts)], key=lambda x: (-x[0], x[1]))
+    groups = {}
+    for count, label_id, label in raw:
+        roi = _gross_roi(label, atlas_to_gross)
+        if _roi_kind(roi, label) != 'tissue':
+            continue
+        key = (roi, _hemisphere([label]))
+        if key not in groups:
+            groups[key] = dict(roi=roi, hemi=key[1], count=0,
+                               label=label, label_count=count)
+        groups[key]['count'] += count
+    ranked = sorted(groups.values(), key=lambda g: (-g['count'], g['roi'], g['hemi']))
+    for group in ranked:
+        group['fraction'] = group['count'] / total
+    winner = ranked[0] if ranked else None
+    fraction = winner['fraction'] if winner else 0.0
+    final_roi = winner['roi'] if winner else 'Unknown'
+    final_label = winner['label'] if winner else 'Unknown'
+    if winner is None or 5 * winner['count'] < total:
+        final_roi = final_label = 'Unknown'
+    elif len(ranked) > 1 and 5 * ranked[1]['count'] > 4 * winner['count']:
+        # The strongest other gross ROI is sufficient: every later competitor
+        # has <= its count. Integer arithmetic makes the 80% boundary exact.
+        final_roi = final_label = 'Intersection'
+    result = dict(label=final_label, roi=final_roi,
+                  hemi=winner['hemi'] if winner else 'unknown',
+                  fraction=fraction,
+                  selected_roi=winner['roi'] if winner else '',
+                  selected_label=winner['label'] if winner else '',
+                  label_fraction=winner['label_count'] / total if winner else 0.0,
+                  sphere_voxels=total,
+                  assignment_method=SPHERE_ASSIGNMENT_METHOD,
+                  roi_votes=json.dumps(ranked, separators=(',', ':')))
+    # Retain raw fine-label diagnostics for existing readers; they do not vote
+    # independently in the decision. Explicit gross diagnostics are separate.
+    for index, ordinal in [(1, '2nd'), (2, '3rd')]:
+        result[ordinal + ' label'] = raw[index][2] if len(raw) > index else ''
+        result[ordinal + ' fraction'] = raw[index][0] / total if len(raw) > index else 0.0
+        result[ordinal + ' roi'] = ranked[index]['roi'] if len(ranked) > index else ''
+        result[ordinal + ' roi hemi'] = ranked[index]['hemi'] if len(ranked) > index else ''
+        result[ordinal + ' roi fraction'] = ranked[index]['fraction'] if len(ranked) > index else 0.0
+    return result
+
+
 def _assign_sphere(elec_tsv, atlas_img, atlas_data, id_to_name, atlas_to_gross,
                    radius_mm, units='auto'):
-    """Legacy center-prioritized spherical assignment (not a pure majority vote).
+    """Assign the largest eligible gross-ROI share within a radius-mm sphere.
 
-    Uses voxel distances, requiring the production 1 mm isotropic geometry.
-    See docs/parcellation.md for known policy limitations and migration scope.
+    Preserve rounded centers and boundary clipping. Voxel distances equal mm
+    only for 1 mm isotropic atlases; reject other geometry instead of silently
+    interpreting the documented radius in voxel units.
     """
-    names = elec_tsv["name"].values
-
-    # -------------------------------------------------------------------------
-    # Pre-compute sphere radius and bad labels
-    # -------------------------------------------------------------------------
-    # The atlas is a 256x256x256 conformed FreeSurfer volume with 1mm
-    # isotropic voxels, so a radius in mm is equal to a radius in voxels.
+    if not np.isfinite(radius_mm) or radius_mm <= 0:
+        raise ValueError('Sphere radius_mm must be finite and positive')
+    if not np.allclose(atlas_img.header.get_zooms()[:3], [1., 1., 1.], rtol=0, atol=1e-6):
+        raise ValueError('Sphere assignment requires 1 mm isotropic atlas voxels')
     r_vox = int(np.ceil(radius_mm))
-
-    # Both the center and candidate votes use substring exclusion. A valid
-    # center wins even when a different label has more neighborhood support.
-    bad_words = ('Unknown', 'unknown', 'hypointensities', 'White-Matter')
-    for idx, row in elec_tsv.iterrows():
-        ras = np.array([row['x'], row['y'], row['z']], dtype=float)
-
-        # ---------------------------------------------------------------------
-        # RAS (mm) -> Atlas voxel indices (i, j, k)
-        # ---------------------------------------------------------------------
-        # The electrodes.tsv coordinates are FreeSurfer surface RAS (tkRAS) in
-        # the same native space as the subject's aparc.a2009s+aseg volume.
-        # Convert them to voxel indices with the volume's own header transform,
-        # inv(vox2ras_tkr), rather than the hardcoded 128/128/126 constants the
-        # MATLAB pipeline was reverse-engineered into. The header transform is
-        # exact for any volume geometry; for the standard 256^3 1mm conform it
-        # reduces to i=128-x, j=128-z, k=128+y -- i.e. it also corrects the old
-        # k offset, which was 126 instead of 128 (a 2-voxel A-P shift).
-        #
-        # atlas_data is indexed [i, j, k], matching the (i, j, k) axis order the
-        # transform returns (i from x, j from z, k from y for the conform).
-
-        # Production passes declared BIDS units, not a per-contact magnitude guess.
-        ras = _to_mm(ras, units)
-
-        # RAS (mm) -> continuous voxel IJK via the FreeSurfer header, rounded
-        # to the nearest voxel.
-        i, j, k = np.rint(tkr_ras_to_voxel(ras, atlas_img)).astype(int)
-
-        # Clip to atlas bounds (guard against electrodes just outside the volume)
-        i = int(np.clip(i, 0, atlas_data.shape[0] - 1))
-        j = int(np.clip(j, 0, atlas_data.shape[1] - 1))
-        k = int(np.clip(k, 0, atlas_data.shape[2] - 1))
-
-        # Look up the atlas label at this center voxel and convert the integer
-        # ID to a human-readable name via the LUT.
-        label_id = int(atlas_data[i, j, k])
-        nm = names[idx] if idx < len(names) else str(idx)
-        center_name = id_to_name.get(label_id, str(label_id)) if id_to_name else str(label_id)
-
-        # Sanity log for center voxel (very useful when debugging mismatches)
-        logger.info(f"{nm}: ras_mm={ras}, ijk=({i},{j},{k}), center={center_name}")
-
-        # ---------------------------------------------------------------------
-        # Spherical neighborhood majority vote in voxel (IJK) space
-        # ---------------------------------------------------------------------
-        # We gather all voxels within a sphere of radius `radius_mm` (in
-        # practice, voxels) around the center (i, j, k). We then examine the
-        # distribution of atlas labels within this sphere and apply the
-        # gen_labels/_pick_label logic to choose the final label.
-        i0 = max(i - r_vox, 0)
-        i1 = min(i + r_vox, atlas_data.shape[0] - 1)
-        j0 = max(j - r_vox, 0)
-        j1 = min(j + r_vox, atlas_data.shape[1] - 1)
-        k0 = max(k - r_vox, 0)
-        k1 = min(k + r_vox, atlas_data.shape[2] - 1)
-
-        ii, jj, kk = np.mgrid[i0:i1+1, j0:j1+1, k0:k1+1]
-
-        # Euclidean distance in voxel space (1mm isotropic)
-        dist = np.sqrt((ii - i)**2 + (jj - j)**2 + (kk - k)**2)
-        mask = dist <= radius_mm
-
-        # Extract labels within the sphere
-        valid_labels = atlas_data[i0:i1+1, j0:j1+1, k0:k1+1][mask].astype(int)
-
-        if valid_labels.size == 0:
-            # Edge case: sphere is empty (should be rare unless very near
-            # volume borders). In this case we fall back to the center label
-            # with fraction 1.0.
-            logger.info(f"{nm}: no voxels within {radius_mm}mm sphere; using center label")
-            primary_name = center_name
-            frac = 1.0
-        else:
-            # Get the label distribution within the sphere and sort by
-            # descending frequency.
-            vals, counts = np.unique(valid_labels, return_counts=True)
-            sorted_idx = np.argsort(-counts)  # Sort by descending count
-
-            # -----------------------------------------------------------------
-            # _pick_label logic (faithful reimplementation)
-            # -----------------------------------------------------------------
-            # Legacy policy: keep a valid center; otherwise choose the most
-            # frequent acceptable atlas label with >5% support. Final retention
-            # below still requires >=20%. No ROI-level aggregation is performed.
-            percent_thresh = 0.05
-            center_is_bad = any(bw in center_name for bw in bad_words)  # SUBSTRING match for center
-
-            if not center_is_bad:
-                # Center label is "good": use it directly.
-                primary_name = center_name
-                # Also compute the fraction of the sphere occupied by the
-                # center label for completeness (this is not used in the
-                # decision logic, but is informative for downstream use).
-                center_label_id = int(atlas_data[i, j, k])
-                frac = float(np.sum(valid_labels == center_label_id) / len(valid_labels))
-            else:
-                # Center is "bad": search the voted labels in order of
-                # descending frequency for the first acceptable label.
-                primary_name = None
-                frac = 0.0
-
-                for sort_i in sorted_idx:
-                    label_id = int(vals[sort_i])
-                    label_name = id_to_name.get(label_id, str(label_id)) if id_to_name else str(label_id)
-                    label_frac = counts[sort_i] / len(valid_labels)
-
-                    # The same substring rule applies to center and votes.
-                    if not any(bad_word in label_name for bad_word in bad_words) and label_frac > percent_thresh:
-                        primary_name = label_name
-                        frac = label_frac
-                        break
-
-                # If no acceptable vote label is found, fall back to the
-                # (possibly bad) center label, again computing its fraction.
-                if primary_name is None:
-                    primary_name = center_name
-                    center_label_id = int(atlas_data[i, j, k])
-                    frac = float(np.sum(valid_labels == center_label_id) / len(valid_labels))
-
-        logger.info(f"{nm}: VOTE center={center_name}, vote={primary_name}, fraction={frac:.3f}")
-
-        # Store both the original center label and the final chosen label
-        # (primary_name) plus the fraction of the sphere occupied by this
-        # label. This mirrors the information in the MATLAB-generated CSVs.
-        elec_tsv.at[idx, 'center'] = center_name
-        elec_tsv.at[idx, 'label'] = primary_name
-        elec_tsv.at[idx, 'fraction'] = frac
-
-        # Store top 3 labels and their fractions
-        top_labels = ['', '', '']
-        top_fractions = [0.0, 0.0, 0.0]
-
-        if valid_labels.size > 0:
-            # Get the label distribution within the sphere and sort by
-            # descending frequency.
-            vals, counts = np.unique(valid_labels, return_counts=True)
-            sorted_idx = np.argsort(-counts)  # Sort by descending count
-
-            # Prepare top 3 labels and fractions
-            for rank in range(min(3, len(sorted_idx))):
-                label_id = int(vals[sorted_idx[rank]])
-                label_name = id_to_name.get(label_id, str(label_id)) if id_to_name else str(label_id)
-                label_frac = counts[sorted_idx[rank]] / len(valid_labels)
-                top_labels[rank] = label_name
-                top_fractions[rank] = label_frac
-
-        # Store 2nd and 3rd labels and fractions
-        elec_tsv.at[idx, '2nd label'] = top_labels[1]
-        elec_tsv.at[idx, '2nd fraction'] = top_fractions[1]
-        elec_tsv.at[idx, '3rd label'] = top_labels[2]
-        elec_tsv.at[idx, '3rd fraction'] = top_fractions[2]
-
-        # -----------------------------------------------------------------
-        # Determine final ROI label with intersection detection
-        # -----------------------------------------------------------------
-        # Logic:
-        # 1. Unknown if the chosen label has <20% of sphere voxels.
-        # 2. Inspect raw vote ranks 2/3, ignoring Unknown/White-Matter.
-        # 3. Intersection if a different ROI has >80% of chosen-label support.
-        # Known limitation: rank 1 is omitted even when the chosen center is
-        # not the vote winner. Preserve this policy pending a versioned migration.
-
-        def get_roi_name(label):
-            """Get ROI name from atlas label using mapping."""
-            roi_full = atlas_to_gross.get(label, label)
-            return roi_full.split('(')[0].strip() if '(' in roi_full else roi_full
-
-        def is_ignorable(label):
-            """Check if label is Unknown or White-Matter (should be ignored for intersection)."""
-            return 'Unknown' in label or 'White-Matter' in label or label == ''
-
-        # Get ROI for top1
-        top1_roi = get_roi_name(primary_name)
-
-        # Step 1: Default to Unknown if top1 fraction < 0.2
-        if frac < 0.2:
-            final_label = 'Unknown'
-            final_roi = 'Unknown'
-        else:
-            final_label = primary_name
-            final_roi = top1_roi
-
-            # Step 2 & 3: Check 2nd and 3rd labels for intersection
-            is_intersection = False
-            for rank in [1, 2]:  # Check 2nd and 3rd
-                other_label = top_labels[rank]
-                other_frac = top_fractions[rank]
-
-                # Skip if ignorable (Unknown or White-Matter)
-                if is_ignorable(other_label):
-                    continue
-
-                # Get ROI for this label
-                other_roi = get_roi_name(other_label)
-
-                # Compare with 80% of the chosen label's support.
-                if other_roi != top1_roi and other_frac > frac * 0.8:
-                    is_intersection = True
-                    break
-
-            if is_intersection:
-                final_label = 'Intersection'
-                final_roi = 'Intersection'
-
-        # Update label and roi columns
-        elec_tsv.at[idx, 'label'] = final_label
-        elec_tsv.at[idx, 'roi'] = final_roi
-
-        # Determine hemisphere from primary_name (even if marked as Intersection)
-        hemi = _hemisphere([primary_name])
-        elec_tsv.at[idx, 'hemi'] = hemi
-
-        logger.info(f"{nm}: final_label={final_label}, final_roi={final_roi}")
-
+    records = []
+    for _, row in elec_tsv.iterrows():
+        ras = _to_mm(np.array([row['x'], row['y'], row['z']], dtype=float), units)
+        if not np.isfinite(ras).all():
+            raise ValueError(f"Nonfinite coordinates for {row['name']}")
+        center = np.rint(tkr_ras_to_voxel(ras, atlas_img)).astype(int)
+        center = np.clip(center, 0, np.array(atlas_data.shape) - 1)
+        low = np.maximum(center - r_vox, 0)
+        high = np.minimum(center + r_vox, np.array(atlas_data.shape) - 1)
+        ii, jj, kk = np.mgrid[low[0]:high[0]+1, low[1]:high[1]+1, low[2]:high[2]+1]
+        mask = ((ii-center[0])**2 + (jj-center[1])**2 + (kk-center[2])**2) <= radius_mm**2
+        local = atlas_data[low[0]:high[0]+1, low[1]:high[1]+1, low[2]:high[2]+1]
+        result = _sphere_gross_vote(local[mask].astype(int), id_to_name, atlas_to_gross)
+        center_id = int(atlas_data[tuple(center)])
+        result['center'] = id_to_name.get(center_id, str(center_id))
+        result['radius_mm'] = float(radius_mm)
+        records.append(result)
+        logger.info(f"{row['name']}: center={result['center']}, selected={result['selected_roi']}, "
+                    f"fraction={result['fraction']:.3f}, roi={result['roi']}")
+    for column, values in pd.DataFrame(records, index=elec_tsv.index).items():
+        elec_tsv[column] = values
     return elec_tsv
 
 
@@ -727,7 +591,7 @@ def main(
     **kwargs
 ):
 
-    """Parcellate iEEG electrodes to atlas labels using a MATLAB-compatible
+    """Parcellate iEEG electrodes to atlas labels using the versioned
     coordinate pipeline.
 
     Parameters
@@ -746,9 +610,9 @@ def main(
         the contact location (CAR) or stored midpoint (bipolar) only. Bipolar
         endpoint labels are retained for QC, not used to choose ROI/hemisphere.
         No mixed labels are generated; assignment_method is center-voxel-v2.
-        ``"sphere"`` (default, 3 mm) is the legacy center-prioritized rule.
+        ``"sphere"`` (default, 3 mm radius) pools and ranks gross-ROI shares.
     radius_mm : float
-        Radius of the spherical neighborhood (in mm/voxels) for majority
+        Radius of the spherical neighborhood (in mm) for gross-ROI
         voting around each electrode. Only used when ``roi_method="sphere"``.
     """
     if roi_method not in ('center', 'sphere'):
@@ -860,7 +724,7 @@ def main(
     #       sub-<subject>_proc-<center|Nmm>_aparc2009s.csv
     # The processing entity keeps the two ROI methods in separate files, since
     # downstream readers glob this folder by subject/ref only.
-    processing = 'center' if roi_method == 'center' else f'{int(radius_mm)}mm'
+    processing = 'center' if roi_method == 'center' else f'{radius_mm:g}mm'
     save_path = BIDSPath(
         root=os.path.join(bids_root, 'derivatives', 'parcellation'),
         subject=subject,
@@ -899,7 +763,7 @@ if __name__ == "__main__":
     parser.add_argument("--ref", type=str, default='car', choices=['car', 'bipolar'],
                         help="Reference type: 'car' (monopolar) or 'bipolar'.")
     parser.add_argument("--roi_method", type=str, default='sphere', choices=['center', 'sphere'],
-                        help="ROI assignment: 'sphere' (default, 3 mm legacy vote) "
+                        help="ROI assignment: 'sphere' (default, 3 mm radius, pooled gross ROI) "
                              "or 'center' (explicit electrode-location opt-in).")
     parser.add_argument("--radius_mm", type=float, default=3.0,
                         help="Sphere radius in mm/voxels for neighborhood voting "

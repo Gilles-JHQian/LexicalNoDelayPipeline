@@ -1,3 +1,15 @@
+## 2026-10-21 — JIA-246 gross-ROI sphere plurality
+
+Replace center-prioritized fine-label selection with pooled (gross ROI, hemisphere)
+plurality, keeping WM/Unknown/hypointensity out of candidates and all voxels in
+the denominator. Retain >=20% support and >80% runner-up Intersection threshold;
+empty eligibility yields Unknown. Record sphere-gross-majority-v3, selected ROI,
+representative fine label, pooled ranking and radius_mm. Raw fine ranks remain
+QC fields. Radius is 3 mm (6 mm diameter); non-1mm geometry now fails explicitly
+and decimal radius filenames no longer truncate. Center behavior is unchanged.
+Historical tables/models require explicit regeneration; no implicit relabeling.
+Branch fix/jia246-sphere-gross.
+
 ## 2026-10-21 — JIA-246 midpoint-only center assignment
 
 User-requested center change: choose ROI and hemisphere from the stored bipolar
