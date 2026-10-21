@@ -1,3 +1,7 @@
+## 2026-10-21 — JIA-248 Delay activation compatibility
+
+Add activation adapter preserving legacy baseline time padding while reusing repaired temporal inference without trial-count resampling. HGA normalization accepts explicit dataset response-error vocabulary; default behavior unchanged.
+
 ## 2026-10-19 — JIA-246 anatomical parcellation mapping audit
 
 Separate inferior temporal sulcus ITS from STS; retain ITG for inferior temporal

@@ -1,3 +1,7 @@
+## Activation compatibility (JIA-248)
+
+`activation_cluster_permutation(task, baseline, times, window, ...)` keeps the legacy IEEG reflected time padding, with actual baseline trial counts. It rejects windows shorter than baseline, records source sample indices and actual permutation maps, and delegates one-sided inference to the repaired kernel. No baseline means, trial matching, or corrected extent is introduced. The legacy baseline-axis convention remains a scientific limitation; this adapter does not establish exchangeability for activation.
+
 ## 2026-10-18 — Separate one-sided tests with shared computation
 
 The opt-in `directional_temporal_cluster_permutation` entry point returns `temporal_cluster_directional_v2`, with `directions[NwWd/WdNw]` containing the established one-sided result contracts. It computes fixed support, actual maps and Welch trajectories once per batch. Each direction independently ranks T or -T, forms same-sign clusters, and compares against its own maximum-cluster null. Defaults are point alpha=.05 and cluster alpha=.05 per direction. It does not claim joint two-direction alpha=.05 control. In asymmetric empirical nulls this differs from thresholding absolute-T two-sided p at .1. Prior unequal-n, support, tie, invalid-null, plus-one p-value and descriptive-extent contracts remain unchanged. This is equivalent to two calls of the repaired single-sided API with identical maps, not to historical resampling bugs. No full T tensor is persisted.
