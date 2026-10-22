@@ -136,3 +136,10 @@ Optional dataset/task subject exclusions: [subject policy](docs/subject_selectio
 
 See [NOISY_BSL policy](docs/noisy_baseline_policy.md) for task/reference masks,
 metadata requirements and cache migration (JIA-224).
+
+### Semi-NMF target projection
+
+Use `project_trials(X, W, method="least_squares")` for signed target signals.
+`X` is trials × channels × time; `W` is channels × components. The result may
+be negative. Rank-deficient bases receive the minimum-norm solution; inspect
+`info["identifiability"]` before interpreting individual coefficients.

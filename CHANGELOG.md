@@ -1,3 +1,9 @@
+## 2026-10-22 — Signed fixed-W projection (JIA-174)
+
+`project_trials(method="least_squares")` adds unconstrained, minimum-norm
+coefficients for semi-NMF W≥0 / signed H, preserving the existing finite-channel
+policy and diagnostics. Existing soft/hard/NNLS behavior is unchanged.
+
 ## 2026-10-21 — JIA-246 gross-ROI sphere plurality
 
 Replace center-prioritized fine-label selection with pooled (gross ROI, hemisphere)

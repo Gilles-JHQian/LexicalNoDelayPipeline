@@ -243,10 +243,12 @@ def project_trials(X, W, *, method='soft', labels=None, dominance=None,
         rejected (see Notes).
     W : np.ndarray, shape (n_channels, k)
         Non-negative weights, rows aligned with ``X``'s channel axis.
-    method : {'soft', 'hard', 'nnls'}
+    method : {'soft', 'hard', 'nnls', 'least_squares'}
         ``'soft'``  ``y[n,c,t] = sum_e W[e,c] x[n,e,t] / sum_e W[e,c]``
         ``'hard'``  equal-weight mean over the channels component *c* wins
         ``'nnls'``  ``h[n,:,t] = argmin_{h>=0} ||x[n,:,t] - W h||^2``
+        ``'least_squares'``  unconstrained signed coefficients for semi-NMF;
+        minimum-norm solution when the usable basis is rank deficient.
     labels : np.ndarray, shape (n_channels,), optional
         Hard component assignment for ``method='hard'``. Defaults to
         ``argmax(W, axis=1)``.
@@ -262,7 +264,7 @@ def project_trials(X, W, *, method='soft', labels=None, dominance=None,
         and non-finite entries disable the channel.
     min_channels : int
         A trial-component cell with fewer than this many usable channels is
-        returned as NaN. ``'nnls'`` additionally requires at least ``k``.
+        returned as NaN. Both least-squares methods additionally require at least ``k``.
     nnls_backend : {'auto', 'enumerate', 'scipy'}
         ``'auto'`` enumerates for ``k <= 6`` and falls back to scipy above that.
         ``'scipy'`` forces the reference solver, for cross-checking.
@@ -296,8 +298,8 @@ def project_trials(X, W, *, method='soft', labels=None, dominance=None,
         raise ValueError(
             f"W must be (n_channels, k) with n_channels={X.shape[1]}, got {W.shape}"
         )
-    if method not in ('soft', 'hard', 'nnls'):
-        raise ValueError(f"method must be 'soft', 'hard' or 'nnls', got {method!r}")
+    if method not in ('soft', 'hard', 'nnls', 'least_squares'):
+        raise ValueError(f"method must be 'soft', 'hard', 'nnls' or 'least_squares', got {method!r}")
     n_trials, n_ch, n_times = X.shape
     k = W.shape[1]
 
@@ -369,7 +371,9 @@ def project_trials(X, W, *, method='soft', labels=None, dominance=None,
             Wv = W[mask]
             obs = X[np.ix_(rows, np.flatnonzero(mask))]        # (n_r, m, n_times)
             flat = obs.transpose(0, 2, 1).reshape(-1, m)       # (n_r * n_times, m)
-            if backend == 'scipy':
+            if method == 'least_squares':
+                sol = np.linalg.lstsq(Wv, flat.T, rcond=None)[0].T
+            elif backend == 'scipy':
                 sol = _nnls_scipy(Wv, flat)
             else:
                 sol = _nnls_enumerate(Wv, flat, tol=nnls_tol)
