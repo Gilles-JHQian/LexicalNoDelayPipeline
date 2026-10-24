@@ -226,3 +226,36 @@ def window_mean_permutation(data, times, labels, window, *, unit_ids=None,
                        null_max_t=directional_null[name], tails=1 if name == 'NwWd' else -1)
             for name in directional_null}
     return result
+
+
+def assigned_welch(values, assignments, *, min_units=2, batch_size=256):
+    """Evaluate explicit canonical label rows using the established Welch kernel.
+
+    Return statistic/effect/count arrays of shape (assignments, features).
+    Fixed missingness is retained; each assignment recomputes both valid counts.
+    Infinite signed t from nonzero constant differences is valid; 0/0 is t=0.
+    Insufficient support produces NaN. No assignment or feature is dropped.
+    """
+    values = np.asarray(values, dtype=float)
+    plan = np.asarray(assignments)
+    if (values.ndim != 2 or np.isinf(values).any() or plan.ndim != 2
+            or plan.shape[1] != len(values) or len(plan) < 2
+            or not np.isin(plan, [0, 1]).all()
+            or not np.all(plan.sum(axis=1) == plan[0].sum())
+            or not 0 < plan[0].sum() < len(values)):
+        raise ValueError('Require token x feature values and fixed-size binary assignments')
+    if (not isinstance(min_units, (int, np.integer)) or min_units < 2
+            or not isinstance(batch_size, (int, np.integer)) or batch_size < 1):
+        raise ValueError('Require integer min_units >= 2 and batch_size >= 1')
+    finite = np.isfinite(values)
+    offset = np.divide(np.where(finite, values, 0).sum(axis=0), finite.sum(axis=0),
+                       out=np.zeros(values.shape[1]), where=finite.sum(axis=0) > 0)
+    centered = np.where(finite, values - offset, 0)
+    outputs = [np.empty((len(plan), values.shape[1])) for _ in range(4)]
+    for start in range(0, len(plan), batch_size):
+        stop = min(start + batch_size, len(plan))
+        result = _welch(plan[start:stop].astype(float), centered,
+                        finite.astype(float), centered ** 2, min_units)
+        for output, chunk in zip(outputs, result):
+            output[start:stop] = chunk
+    return dict(zip(('statistic', 'effect', 'n_positive', 'n_negative'), outputs))

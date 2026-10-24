@@ -1,3 +1,11 @@
+## 2026-10-24 — JIA-227 synchronized directional ROI contrast
+
+Branch `feat/jia227-directional-roi-contrast`: public assigned-label Welch,
+canonical token alignment/plans, conservative two-tail ranks and independent
+ROI threshold-enrichment/Fisher-NPC statistics with fixed subject weights.
+Preserve invalid/low-coverage ROI status and null draws; no legacy output changes.
+UP driver owns source loading, manifests and raw/BH products. See docs/roi_contrast.md.
+
 ## 2026-10-22 — Signed fixed-W projection (JIA-174)
 
 `project_trials(method="least_squares")` adds unconstrained, minimum-norm
