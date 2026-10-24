@@ -1,3 +1,12 @@
+## 2026-10-24 — Synchronized ROI contrasts (JIA-227)
+
+`stats.window_mean.assigned_welch` exposes explicit canonical label assignments
+using the existing stable Welch kernel. `stats.roi_contrast` aligns missing
+units, creates shared plans, computes symmetric directional ranks and combines
+fixed ROI members as subject-equal threshold fractions or Fisher-NPC. No I/O,
+dataset defaults or existing inference changes. Invalid partial tests retain
+ROI rows as NA. See docs/roi_contrast.md for exchangeability and output contracts.
+
 ## 2026-10-22 — Signed fixed-W projection (JIA-174)
 
 `project_trials(method="least_squares")` adds unconstrained, minimum-norm
