@@ -29,8 +29,13 @@ are not rebuilt or filtered; this trial selects rows in its own parcellation.
 An explicit `pair_policy='all'` remains available for sensitivity comparisons.
 No whole-subject exclusion is applied to D0024/D0026.
 
-The default variant is `proc-gaussfwhm3p5mmtrunc4sigmaadjacent`. Width, truncation
-and pair policy are encoded by `gaussian_processing()`. `output_root` directs
+The default variant is `proc-gauss3p5mm`: `gauss<W>mm` means FWHM W mm,
+4-sigma truncation and consecutive physical pairs. Parameters remain explicit
+in the JSON sidecar. `gaussian_processing()` retains expanded IDs for nondefault
+truncation or pair policy, avoiding collisions. Earlier
+`proc-gaussfwhm3p5mmtrunc4sigmaadjacent` tables remain readable by that exact ID;
+the accepted JIA-257 trial also provides short-name aliases with unchanged CSVs.
+`output_root` directs
 all products to a separate BIDS-like root while reading inputs from `bids_root`:
 
 ```bash

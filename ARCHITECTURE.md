@@ -1,3 +1,10 @@
+## 2026-10-27 — Compact Gaussian processing label (JIA-257)
+
+`gaussian_processing()` emits `gauss3p5mm` for FWHM 3.5 mm with the established
+4-sigma/consecutive policy. Other widths use `gauss<W>mm`; nondefault truncation
+or pair policy retains explicit expanded IDs. Metadata carries the full policy;
+numerical computation and exact-ID reading of older tables are unchanged.
+
 ## 2026-10-27 — Midpoint Gaussian parcellation (JIA-257)
 
 `preprocess.parcellation` adds opt-in continuous-midpoint Gaussian voxel-center

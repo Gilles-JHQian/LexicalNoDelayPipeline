@@ -92,7 +92,7 @@ def load_parcellation(bids_root, reference, *, processing='3mm',
     reference : str
         Referencing scheme, e.g. ``'car'`` -- this is the ``datatype`` folder.
     processing : str
-        ROI method to pin: ``'center'`` or ``'<N>mm'``. Defaults to the
+        ROI method to pin: ``'center'``, ``'<N>mm'`` or ``'gauss3p5mm'``. Defaults to the
         historical ``'3mm'``; there is deliberately no ``None`` escape hatch.
     atlas : str
         File ``suffix``, default ``'aparc2009s'``.
@@ -147,7 +147,7 @@ def load_parcellation(bids_root, reference, *, processing='3mm',
     if not files:
         method_hint = ("--roi_method center" if processing == 'center' else
                        f"--roi_method sphere --radius_mm {processing[:-2]}"
-                       if processing.endswith('mm') else
+                       if processing.endswith('mm') and not processing.startswith('gauss') else
                        f"the matching processing={processing!r} method")
         raise FileNotFoundError(
             f"No parcellation CSVs for proc-{processing} under "
@@ -603,12 +603,14 @@ def gaussian_parameters(fwhm_mm=3.5, truncate_sigma=4.0):
 
 
 def gaussian_processing(fwhm_mm=3.5, truncate_sigma=4.0, pair_policy='consecutive'):
-    """BIDS-safe variant ID pins width, support and physical-pair selection."""
+    """Short Gaussian ID for 4-sigma/consecutive; explicit ID for other policies."""
     gaussian_parameters(fwhm_mm, truncate_sigma)
     if pair_policy not in ('consecutive', 'all'):
         raise ValueError(f'Unknown pair_policy: {pair_policy!r}')
     def token(value):
         return format(float(value), '.12g').replace('.', 'p').replace('-', 'm').replace('+', '')
+    if float(truncate_sigma) == 4.0 and pair_policy == 'consecutive':
+        return f'gauss{token(fwhm_mm)}mm'
     return (f'gaussfwhm{token(fwhm_mm)}mmtrunc{token(truncate_sigma)}sigma'
             + ('adjacent' if pair_policy == 'consecutive' else 'allpairs'))
 
