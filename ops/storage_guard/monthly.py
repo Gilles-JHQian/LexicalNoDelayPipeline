@@ -8,6 +8,7 @@ from __future__ import annotations
 import argparse
 import errno
 import fcntl
+from fnmatch import fnmatchcase
 import json
 import os
 import shutil
@@ -41,8 +42,36 @@ def stable(before, after):
     return all(getattr(before, field) == getattr(after, field) for field in fields)
 
 
-def check_source(source, entries):
-    observed = core.scan_tree(source)
+def validate_exclusions(patterns):
+    if not isinstance(patterns, (list, tuple)):
+        raise core.GuardError("exclude_subtrees must be a list of root-relative patterns")
+    for pattern in patterns:
+        if (not isinstance(pattern, str) or not pattern
+                or any(p in {"", ".", "..", "**"} for p in pattern.split("/"))):
+            raise core.GuardError(f"invalid exclude_subtrees pattern: {pattern!r}")
+    return tuple(patterns)
+
+
+def excluded(relative_path, patterns):
+    """Match a root-relative subtree prefix, with globbing per component only."""
+    parts = relative_path.split("/")
+    for pattern in patterns:
+        prefix = pattern.split("/")
+        if len(parts) >= len(prefix) and all(
+            fnmatchcase(part, rule) for part, rule in zip(parts, prefix)
+        ):
+            return True
+    return False
+
+
+def selected_entries(source, exclude_subtrees=()):
+    patterns = validate_exclusions(exclude_subtrees)
+    return [entry for entry in core.scan_tree(source)
+            if not excluded(entry.relative_path, patterns)]
+
+
+def check_source(source, entries, exclude_subtrees=()):
+    observed = selected_entries(source, exclude_subtrees)
     if len(entries) != len(observed) or any(
         not stable(a, b) for a, b in zip(entries, observed)
     ):
@@ -118,6 +147,7 @@ def load_config(path):
         if not name or any(c not in "abcdefghijklmnopqrstuvwxyz0123456789-" for c in name) or name in seen:
             raise core.GuardError(f"invalid/duplicate root id: {name}")
         seen.add(name)
+        validate_exclusions(root.get("exclude_subtrees", ()))
         source = Path(root["source"])
         if not source.is_absolute() or source.is_symlink() or not source.is_dir():
             raise core.GuardError(f"invalid source directory: {source}")
@@ -196,14 +226,16 @@ def copy_entry(source, tree, staging, entry, previous_tree, old):
     return copied, "copied"
 
 
-def backup_root(source, backup, catalog, run_id, workers=2):
-    entries = core.scan_tree(source)
+def backup_root(source, backup, catalog, run_id, workers=2, *, exclude_subtrees=()):
+    exclude_subtrees = validate_exclusions(exclude_subtrees)
+    entries = selected_entries(source, exclude_subtrees)
     if not any(e.entry_type == "file" for e in entries):
         raise core.GuardError(f"refusing an empty source baseline: {source}")
     backup.mkdir(parents=True, exist_ok=True)
     catalog.mkdir(parents=True, exist_ok=True)
     previous_tree, old = previous_snapshot(catalog, backup)
-    missing = sorted(set(old) - {e.relative_path for e in entries})
+    missing = sorted({p for p in old if not excluded(p, exclude_subtrees)}
+                     - {e.relative_path for e in entries})
     partial = backup / (".partial-" + run_id)
     final = backup / run_id
     tree = partial / "tree"
@@ -214,7 +246,8 @@ def backup_root(source, backup, catalog, run_id, workers=2):
     staging.mkdir()
     core.write_manifest(run_catalog / "source-plan.jsonl", root=source,
                         root_id=catalog.name, snapshot_id=run_id, entries=entries,
-                        metadata={"baseline": "observed-current-tree", "target_root": str(final / "tree")})
+                        metadata={"baseline": "observed-current-tree", "target_root": str(final / "tree"),
+                                  "exclude_subtrees": exclude_subtrees})
     write_json(run_catalog / "removed-since-previous.json", {"paths": missing,
                "policy": "retain all previous snapshots; investigate source removals"})
     # Conservative capacity check; hardlinks can make actual allocation smaller.
@@ -240,7 +273,7 @@ def backup_root(source, backup, catalog, run_id, workers=2):
             if i % 100 == 0 or i == len(files):
                 emit(event="progress", root=catalog.name, checked=i, total=len(files),
                      copied_bytes=copied_bytes, **counts)
-    check_source(source, entries)
+    check_source(source, entries, exclude_subtrees)
     for entry in reversed(entries):
         if entry.entry_type == "directory":
             os.chmod(tree / entry.relative_path, entry.mode)
@@ -250,6 +283,7 @@ def backup_root(source, backup, catalog, run_id, workers=2):
                                 snapshot_id=run_id, entries=enriched,
                                 metadata={"target_root": str(final / "tree"),
                                           "baseline": "observed-current-tree",
+                                          "exclude_subtrees": exclude_subtrees,
                                           "generator_commit": os.environ.get("BACKUP_RELEASE_COMMIT"),
                                           "job_id": os.environ.get("SLURM_JOB_ID"),
                                           "verification": "all file bytes SHA-256 checked before publication"})
@@ -262,6 +296,7 @@ def backup_root(source, backup, catalog, run_id, workers=2):
     record = {"run_id": run_id, "manifest": str(manifest), "manifest_sha256": digest,
               "snapshot": str(final), "files": len(files), "copied_bytes": copied_bytes,
               "source_removed_paths": len(missing), "counts": counts,
+              "exclude_subtrees": exclude_subtrees,
               "status": "verified-with-source-removals" if missing else "verified"}
     write_json(partial / "VERIFIED.json", record)
     # Removes only empty staging directories belonging to this run.
@@ -288,12 +323,13 @@ def run(config, execute=False):
     if not execute:
         total = 0
         for root in config["roots"]:
-            entries = core.scan_tree(Path(root["source"]))
+            entries = selected_entries(Path(root["source"]), root.get("exclude_subtrees", ()))
             size = sum(e.size_bytes for e in entries if e.entry_type == "file")
             total += size
             emit(event="dry-run", root=root["id"], entries=len(entries), bytes=size,
                  target=str(Path(config["backup_root"]) / root["id"]),
-                 symlinks=sum(e.entry_type == "symlink" for e in entries))
+                 symlinks=sum(e.entry_type == "symlink" for e in entries),
+                 exclude_subtrees=root.get("exclude_subtrees", []))
         emit(event="dry-run-total", bytes=total, execute=False)
         return 0
     catalog = Path(config["catalog_root"])
@@ -315,7 +351,8 @@ def run(config, execute=False):
             try:
                 results.append(backup_root(Path(root["source"]),
                                Path(config["backup_root"]) / root["id"],
-                               catalog / root["id"], run_id, config["workers"]))
+                               catalog / root["id"], run_id, config["workers"],
+                               exclude_subtrees=root.get("exclude_subtrees", ())))
             except Exception as exc:
                 errors.append({"root": root["id"], "error": str(exc)})
                 emit(event="root-failed", **errors[-1])

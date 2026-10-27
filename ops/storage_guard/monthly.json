@@ -6,8 +6,29 @@
   "catalog_root": "/hpc/home/jq81/repos/.jia84-backup-state/catalog",
   "workers": 2,
   "roots": [
-    {"id": "ecog-recon", "source": "/cwork/jq81/cogan_lab_box/ECoG_Recon"},
-    {"id": "nodelay-bids", "source": "/cwork/jq81/cogan_lab_box/CoganLab/BIDS-1.0_LexicalDecRepNoDelay/BIDS"},
-    {"id": "uniqueness-point-bids", "source": "/cwork/jq81/cogan_lab_box/CoganLab/BIDS-1.2_Uniqueness_point/BIDS"}
+    {
+      "id": "ecog-recon",
+      "source": "/cwork/jq81/cogan_lab_box/ECoG_Recon"
+    },
+    {
+      "id": "nodelay-bids",
+      "source": "/cwork/jq81/cogan_lab_box/CoganLab/BIDS-1.0_LexicalDecRepNoDelay/BIDS",
+      "exclude_subtrees": [
+        "derivatives/epoch(car)/sub-*/epoch(raw)",
+        "derivatives/epoch(car)/sub-*/epoch(band)(raw)",
+        "derivatives/epoch(bipolar)/sub-*/epoch(raw)",
+        "derivatives/epoch(bipolar)/sub-*/epoch(band)(raw)"
+      ]
+    },
+    {
+      "id": "uniqueness-point-bids",
+      "source": "/cwork/jq81/cogan_lab_box/CoganLab/BIDS-1.2_Uniqueness_point/BIDS",
+      "exclude_subtrees": [
+        "derivatives/epoch(car)/sub-*/epoch(raw)",
+        "derivatives/epoch(car)/sub-*/epoch(band)(raw)",
+        "derivatives/epoch(bipolar)/sub-*/epoch(raw)",
+        "derivatives/epoch(bipolar)/sub-*/epoch(band)(raw)"
+      ]
+    }
   ]
 }

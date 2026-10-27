@@ -1195,3 +1195,21 @@ Publication uses kernel no-replace rename when available, with an exclusive
 directory-reservation fallback for NFS that requires quiescent writers/readers. The original tree, including files absent from the checkpoint,
 remains recoverable in quarantine. Writers must stay stopped during restore;
 this is not a multi-root filesystem transaction. See ops/storage_guard/RESTORE.md.
+
+
+### JIA-84 selected monthly retention (2026-10-27)
+
+Monthly roots optionally declare `exclude_subtrees`: root-relative subtree
+prefixes with fnmatch globbing in individual components (no recursive `**`).
+The same selection governs inventory, stability checks, removal detection and
+dry-run/copy. The configured ND/UP exclusions match only
+`derivatives/epoch(car|bipolar)/sub-*/epoch(raw|band-raw)` (four explicit patterns
+in monthly.json); root BIDS raw, clean, power/zscore/sig/diff and historical
+zscore variants remain selected. No scientific producer or H5 API changes.
+
+An authorized manual retirement preserves original manifests/certificates and
+publishes `retained-completed.jsonl` plus `RETAINED.json` with status
+`retained-inventory-checked`, never a new full-payload verification claim.
+Restore accepts this inventory only after the existing full SHA-256 audit;
+selected or retired inventories restore to a fresh destination and cannot
+replace an original dataset root. The monthly copier does not delete history.

@@ -110,10 +110,10 @@ class MonthlyTests(unittest.TestCase):
                             {"id": "good", "source": str(self.source)}],
                   "backup_root": str(self.backup), "catalog_root": str(self.catalog), "workers": 2}
         actual = monthly.backup_root
-        def fail_one(source, backup, catalog, run_id, workers):
+        def fail_one(source, backup, catalog, run_id, workers, **kwargs):
             if catalog.name == "bad":
                 raise core.GuardError("simulated I/O failure")
-            return actual(source, backup, catalog, run_id, workers)
+            return actual(source, backup, catalog, run_id, workers, **kwargs)
         with patch.object(monthly, "backup_root", side_effect=fail_one):
             self.assertEqual(monthly.run(config, execute=True), 2)
         self.assertTrue((self.catalog / "good" / "LATEST.json").exists())

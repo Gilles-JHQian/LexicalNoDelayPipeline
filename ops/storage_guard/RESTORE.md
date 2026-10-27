@@ -59,3 +59,10 @@ directory roots only. Restoring an explicitly absent whole-root checkpoint needs
 a separate reviewed allow-list and is not supported here. Large full-tree staging needs free
 capacity in the original filesystem. Successful quarantine is retained until a
 separate explicit cleanup decision.
+
+
+Selected monthly snapshots (`exclude_subtrees`) and explicitly retired
+snapshots (`retained-completed.jsonl` + `RETAINED.json`) require a fresh restore
+destination. They cannot use `--replace-original-root`. Retained-inventory
+certificates document a metadata audit only; the restore command still checks
+all recorded payload SHA-256 values before any destination mutation.
