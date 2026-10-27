@@ -149,3 +149,8 @@ Use `project_trials(X, W, method="least_squares")` for signed target signals.
 `X` is trials × channels × time; `W` is channels × components. The result may
 be negative. Rank-deficient bases receive the minimum-norm solution; inspect
 `info["identifiability"]` before interpreting individual coefficients.
+
+Strict endpoint alternative (JIA-257): `roi_method="strict"`, default contact
+Gaussian FWHM 3.5 mm, processing `strict3p5mm`. Keep matching GM endpoints or
+GM-WM pairs using the GM label; use `contact_method="center"` or provide alternate
+contact tables to `strict_parcellation.combine_pairs`. See docs/parcellation.md.

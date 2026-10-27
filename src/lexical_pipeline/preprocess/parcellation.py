@@ -1,6 +1,6 @@
 """Assign each iEEG electrode an a2009s (Destrieux) atlas ROI.
 
-Three ROI-assignment methods are available via ``roi_method``:
+ROI-assignment methods are available via ``roi_method``:
 
 ``'center'`` (explicit opt-in)
     Assign the sampled center voxel: contact location for CAR, stored pair
@@ -21,7 +21,12 @@ Three ROI-assignment methods are available via ``roi_method``:
     location / true bipolar midpoint. Pool and decide with the sphere's gross
     ROI policy. Bipolar pairs require consecutive physical indices by default.
 
-Both methods write the same key columns -- ``center``, ``label``, ``roi``,
+``'strict'`` (explicit opt-in)
+    Classify actual contacts, then retain same-ROI/same-hemisphere GM pairs or
+    GM-WM pairs using the GM endpoint. See strict_parcellation for the replaceable
+    contact assignment interface; default contact_method is Gaussian 3.5 mm.
+
+These methods write the same key columns -- ``center``, ``label``, ``roi``,
 ``hemi`` -- so ``decoding.parc_utils`` (which keys off ``roi`` and the a2009s
 sub-label in ``label``) works unchanged either way. Outputs are separated on
 disk by the BIDS ``processing`` entity: ``proc-center`` vs ``proc-<N>mm``.
@@ -147,7 +152,7 @@ def load_parcellation(bids_root, reference, *, processing='3mm',
     if not files:
         method_hint = ("--roi_method center" if processing == 'center' else
                        f"--roi_method sphere --radius_mm {processing[:-2]}"
-                       if processing.endswith('mm') and not processing.startswith('gauss') else
+                       if processing.endswith('mm') and not processing.startswith(('gauss', 'strict')) else
                        f"the matching processing={processing!r} method")
         raise FileNotFoundError(
             f"No parcellation CSVs for proc-{processing} under "
@@ -772,6 +777,7 @@ def main(
     truncate_sigma: float = 4.0,
     pair_policy: str = 'consecutive',
     output_root: str = None,
+    contact_method: str = 'gaussian',
     **kwargs
 ):
 
@@ -789,7 +795,7 @@ def main(
     ref : {"car", "bipolar"}
         Reference type. This decides which BIDS derivatives folder we use
         to read the electrodes.tsv ("clean" for car, "bipolar" for bipolar).
-    roi_method : {"center", "sphere", "gaussian"}
+    roi_method : {"center", "sphere", "gaussian", "strict"}
         How the ROI is decided. ``"center"`` (explicit opt-in) samples the atlas at
         the contact location (CAR) or stored midpoint (bipolar) only. Bipolar
         endpoint labels are retained for QC, not used to choose ROI/hemisphere.
@@ -805,14 +811,21 @@ def main(
         Other methods retain their historical channel membership.
     output_root : str or None
         Separate BIDS-like staging root for outputs; inputs still use bids_root.
+    contact_method : {"gaussian", "center"}
+        Endpoint classifier for strict bipolar assignment; default Gaussian.
     """
-    if roi_method not in ('center', 'sphere', 'gaussian'):
+    if roi_method not in ('center', 'sphere', 'gaussian', 'strict'):
         raise ValueError(
-            f"Unknown roi_method: {roi_method!r}; expected center, sphere or gaussian"
+            f"Unknown roi_method: {roi_method!r}; expected center, sphere, gaussian or strict"
         )
     processing = (gaussian_processing(fwhm_mm, truncate_sigma, pair_policy)
                   if roi_method == 'gaussian' else
                   'center' if roi_method == 'center' else f'{radius_mm:g}mm')
+    if roi_method == 'strict':
+        from . import strict_parcellation as strict
+        if ref != 'bipolar':
+            raise ValueError('Strict endpoint assignment requires ref=bipolar')
+        processing = strict.processing(contact_method, fwhm_mm, truncate_sigma, pair_policy)
     cfg = _config.load(config)
     bids_root = bids_root or cfg.bids_root
     recon_dir = recon_dir or cfg.recon_dir
@@ -825,7 +838,7 @@ def main(
     # match the MATLAB pipeline.
     description = 'bipolar' if ref == 'bipolar' else 'clean'
     elec_tsv, elec_path = _load_electrodes(
-        bids_root, subject, description, validate_acquisitions=roi_method == 'gaussian')
+        bids_root, subject, description, validate_acquisitions=roi_method in ('gaussian', 'strict'))
     units = _electrode_units(elec_path[0])
 
     logger.info(f"Found electrode files: {elec_path}")
@@ -896,7 +909,22 @@ def main(
     # -------------------------------------------------------------------------
     logger.info(f"Assigning ROIs with roi_method={roi_method!r} (ref={ref!r})")
     excluded = None
-    if roi_method == 'gaussian':
+    if roi_method == 'strict':
+        prepared, _ = _prepare_gaussian_pairs(elec_tsv, bids_root, subject, units, 'all')
+        decisions, contacts, contact_paths = strict.assign_pairs(
+            prepared, bids_root, subject, atlas_img, atlas_data, id_to_name, atlas_to_gross,
+            method=contact_method, fwhm_mm=fwhm_mm, truncate_sigma=truncate_sigma,
+            pair_policy=pair_policy)
+        centers = []
+        for xyz in decisions[['x', 'y', 'z']].to_numpy(float)*1000:
+            ijk = np.rint(tkr_ras_to_voxel(xyz, atlas_img)).astype(int)
+            label_id = int(atlas_data[tuple(ijk)]) if ((ijk >= 0) & (ijk < atlas_data.shape)).all() else 0
+            centers.append(id_to_name.get(label_id, str(label_id)))
+        decisions['center'] = centers  # midpoint QC only; no role in pair validity
+        decisions['mapping_version'] = ROI_MAPPING_VERSION
+        elec_tsv = decisions.loc[decisions['valid_pair']].reset_index(drop=True)
+        excluded = decisions.loc[~decisions['valid_pair']].reset_index(drop=True)
+    elif roi_method == 'gaussian':
         if ref == 'bipolar':
             elec_tsv, excluded = _prepare_gaussian_pairs(
                 elec_tsv, bids_root, subject, units, pair_policy)
@@ -941,6 +969,39 @@ def main(
     save_path.mkdir(exist_ok=True)
     elec_tsv['mapping_version'] = ROI_MAPPING_VERSION
     elec_tsv.to_csv(save_path, index=False)
+    if roi_method == 'strict':
+        output = Path(str(save_path))
+        paths = {key: output.with_name(output.name.replace('_aparc2009s.csv', suffix))
+                 for key, suffix in [('excluded_table', '_excludedpairs.tsv'),
+                                     ('contacts_table', '_contacts.tsv'),
+                                     ('decisions_table', '_pairdecisions.tsv')]}
+        excluded.to_csv(paths['excluded_table'], sep='\t', index=False)
+        contacts.to_csv(paths['contacts_table'], sep='\t', index=False)
+        decisions.to_csv(paths['decisions_table'], sep='\t', index=False)
+        metadata = dict(assignment_method=strict.ASSIGNMENT_METHOD, processing=processing,
+                        mapping_version=ROI_MAPPING_VERSION, subject=subject, reference=ref,
+                        contact_method=contact_method, tissue_policy=strict.TISSUE_POLICY,
+                        fwhm_mm=fwhm_mm if contact_method == 'gaussian' else None,
+                        truncate_sigma=truncate_sigma if contact_method == 'gaussian' else None,
+                        pair_policy=pair_policy, retained_pairs=len(elec_tsv), excluded_pairs=len(excluded),
+                        contacts=len(contacts), **{k: str(v) for k, v in paths.items()},
+                        source_electrodes=[str(path) for path in elec_path],
+                        source_contacts=[str(path) for path in contact_paths],
+                        source_units=units, atlas=str(atlas_path), output_coordinate_units='m',
+                        coordinate_frame='FreeSurfer-tkRAS',
+                        coordinate_frame_caveat='Input sidecars declare ACPC; inherited tkRAS interpretation needs reconciliation (JIA-246).',
+                        agreement='gross ROI and hemisphere; resolved GM-GM or GM-WM only',
+                        tissue_rule='largest summed GM/WM/other weight; ties within 1e-12 of total are ambiguous',
+                        gray_matter_aseg_labels=sorted(strict._GM_ASEG),
+                        gray_matter_cortex='mapped cortical labels excluding Unknown',
+                        white_matter='normal White-Matter and CC_*; hypointensities are other',
+                        other_tissue='CSF, unknown, mixed/unsupported and abnormal labels; not a gray/white rescue',
+                        minimum_roi_support=0.2, intersection_runnerup_ratio=0.8,
+                        normalization='all sampled weights including non-GM and outside-atlas Unknown',
+                        sampling='continuous contact Gaussian at voxel centers' if contact_method == 'gaussian' else 'rounded contact voxel; no outside-volume clipping',
+                        fraction='minimum endpoint ROI support for same-ROI GM-GM; GM endpoint support for GM-WM',
+                        representative_label='GM endpoint; for GM-GM highest support, contact-name tie break')
+        output.with_suffix('.json').write_text(json.dumps(metadata, indent=2)+'\n')
     if roi_method == 'gaussian':
         output = Path(str(save_path))
         excluded_path = output.with_name(output.name.replace('_aparc2009s.csv', '_excludedpairs.tsv'))
@@ -988,7 +1049,7 @@ if __name__ == "__main__":
                         help="Path to dataset.toml (default: $LEXPIPE_DATASET_CONFIG or upward search).")
     parser.add_argument("--ref", type=str, default='car', choices=['car', 'bipolar'],
                         help="Reference type: 'car' (monopolar) or 'bipolar'.")
-    parser.add_argument("--roi_method", type=str, default='sphere', choices=['center', 'sphere', 'gaussian'],
+    parser.add_argument("--roi_method", type=str, default='sphere', choices=['center', 'sphere', 'gaussian', 'strict'],
                         help="ROI assignment: 'sphere' (default, 3 mm radius, pooled gross ROI) "
                              "or 'center' (explicit electrode-location opt-in).")
     parser.add_argument("--radius_mm", type=float, default=3.0,
@@ -1002,6 +1063,8 @@ if __name__ == "__main__":
                         help='Gaussian bipolar physical-contact selection (default consecutive).')
     parser.add_argument('--output_root', default=None,
                         help='Separate BIDS-like output root for staged parcellation.')
+    parser.add_argument('--contact_method', choices=['gaussian', 'center'], default='gaussian',
+                        help='Endpoint classifier for --roi_method strict (default Gaussian).')
     parser.add_argument("--subject", type=str, default='D0027',
                         help="BIDS subject ID, e.g. 'D0019'.")
 

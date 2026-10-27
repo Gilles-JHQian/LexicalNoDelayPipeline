@@ -1,3 +1,13 @@
+## 2026-10-27 — Strict endpoint parcellation (JIA-257)
+
+`preprocess.strict_parcellation` separates per-contact tissue/ROI assignment from
+classifier-independent `combine_pairs`. The existing parcellation producer exposes
+`roi_method=strict`, default Gaussian contact FWHM3.5mm (`strict3p5mm`) or center.
+Same gross ROI+hemisphere GM-GM and resolved GM-WM survive; physical gaps and
+unresolved/WM-only anatomy are excluded. Contact and full-decision audit tables
+accompany valid-only CSVs. Existing midpoint methods/defaults are unchanged.
+See docs/parcellation.md for the explicit tissue policy and interface contract.
+
 ## 2026-10-27 — Compact Gaussian processing label (JIA-257)
 
 `gaussian_processing()` emits `gauss3p5mm` for FWHM 3.5 mm with the established
