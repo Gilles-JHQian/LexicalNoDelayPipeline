@@ -54,13 +54,16 @@ def audit(manifest: Path, root: Path, entries) -> None:
 
 def load_snapshot(snapshot: Path):
     snapshot = checked_path(snapshot)
-    manifest = snapshot / "source-completed.jsonl"
-    for path in (manifest, manifest.with_suffix(".jsonl.sha256"), snapshot / "VERIFIED.json"):
+    retained = not (snapshot / "VERIFIED.json").exists() and (snapshot / "RETAINED.json").exists()
+    manifest = snapshot / ("retained-completed.jsonl" if retained else "source-completed.jsonl")
+    certificate = snapshot / ("RETAINED.json" if retained else "VERIFIED.json")
+    for path in (manifest, manifest.with_suffix(".jsonl.sha256"), certificate):
         require_file(path)
     header, entries, _ = core.read_manifest(manifest, require_sidecar=True)
-    verified = json.loads((snapshot / "VERIFIED.json").read_text())
+    verified = json.loads(certificate.read_text())
     digest = core.sha256_file(manifest)
-    if verified.get("status") not in {"verified", "verified-with-source-removals"}:
+    allowed = {"retained-inventory-checked"} if retained else {"verified", "verified-with-source-removals"}
+    if verified.get("status") not in allowed:
         raise core.GuardError("snapshot has no verified publication status")
     if verified.get("manifest_sha256") != digest or verified.get("snapshot") != str(snapshot):
         raise core.GuardError("snapshot certificate identity/digest mismatch")
@@ -152,6 +155,10 @@ def restore(snapshot: Path, destination: Path, *, replace_original_root=None, ex
         raise core.GuardError("destination parent must already exist")
     replacing = replace_original_root is not None
     if replacing:
+        header, _, _ = core.read_manifest(manifest, require_sidecar=True)
+        if (manifest.name == "retained-completed.jsonl" or header.get("exclude_subtrees")
+                or header.get("retention_pruned")):
+            raise core.GuardError("selected/retained snapshot permits fresh restore only; cannot replace original root")
         pinned = checked_path(Path(replace_original_root))
         if pinned != original or destination != original:
             raise core.GuardError("destination identity differs from recorded original root")

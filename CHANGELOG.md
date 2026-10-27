@@ -1,3 +1,12 @@
+## 2026-10-27 — JIA-84 epoch waveform backup retention
+
+Branch `feat/jia84-epoch-retention`: monthly root-relative subtree exclusions
+omit ND/UP raw and bandpass epoch waveforms while retaining other derivatives.
+Selection is recorded in manifests/certificates and applied to source-change and
+source-removal checks. Restore supports explicitly retained inventories only
+after full hash validation; selected snapshots cannot replace the original root.
+Historical cleanup is an explicitly authorized operation, not automatic pruning.
+
 ## 2026-10-24 — JIA-227 synchronized directional ROI contrast
 
 Branch `feat/jia227-directional-roi-contrast`: public assigned-label Welch,

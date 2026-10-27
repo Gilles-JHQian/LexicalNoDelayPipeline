@@ -9,7 +9,13 @@ eligibility time; cluster queue delays can postpone the actual start.
 
 `monthly.json` explicitly selects all files (including hidden files and
 gitignored `code/data_temp`) under ECoG_Recon, NoDelay BIDS, and UP BIDS.
-No cohort list or filename exclusion is used. External symlinks are recorded
+As of 2026-10-27, ND/UP exclude only the four `exclude_subtrees` patterns in
+monthly.json for `epoch(raw)` and `epoch(band)(raw)` under production
+`derivatives/epoch(car)` and `derivatives/epoch(bipolar)` subject trees.
+Other epochs, original BIDS recordings and clean derivatives remain included.
+Patterns match path components separately and all descendants of that prefix;
+absolute paths, empty/`.`/`..` components and recursive `**` are rejected.
+No cohort list is used. External symlinks are recorded
 and recreated without traversing their targets. The 2026-09-08 dry run found
 50,806 regular files / 3,631,480,022,427 bytes, with no symlinks.
 Home/group scientific result trees outside these three roots are outside scope.
@@ -127,3 +133,22 @@ automated fixture performs this isolated copy-and-full-hash restore drill.
 Validation covers historical version retention, hardlink reuse, source deletion,
 same-size corruption, missing previous payload, mode changes, concurrent writes,
 symlink handling, dry-run, per-root failure isolation, and manifest corruption.
+
+## Authorized historical retirement
+
+Exclusions affect new snapshots only. The 2026-10-27 user-approved cleanup
+removes these waveform copies from the two existing ND/UP snapshot dates.
+Original source manifests and the former VERIFIED certificate are retained as
+historical evidence, with the latter renamed `VERIFIED.pre-retention.json`.
+The current scope is `retained-completed.jsonl[.sha256]` and `RETAINED.json`
+(status `retained-inventory-checked`): inventory/type/size and unchanged file
+identity were checked; original recorded hashes are carried forward, not
+claimed to have been recomputed. The operations journal lives in Avalon
+`storage_guard_catalog/jia84-epoch-cleanup-20261027/`.
+
+The restore CLI recognizes the retained pair, verifies every retained payload
+hash before staging, and permits only a fresh destination. The same fresh-only
+rule applies to new monthly snapshots with exclusions. Never use a selected
+snapshot as a complete replacement for the original BIDS tree. A `.monthly.lock`
+must be held for manual retirement; update LATEST to the retained manifest and
+preserve the old full manifest, rather than claiming the old full scope is valid.
