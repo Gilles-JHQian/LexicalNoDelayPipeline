@@ -88,10 +88,11 @@ def test_invalid_width_and_truncation(value):
 
 
 @pytest.mark.parametrize('include_consecutive', [True, False])
-def test_main_stages_filtered_variant_and_public_reader(tmp_path, monkeypatch, include_consecutive):
+@pytest.mark.parametrize('roi_method', ['gaussian', 'strict'])
+def test_main_stages_filtered_variant_and_public_reader(tmp_path, monkeypatch, include_consecutive, roi_method):
     root = tmp_path/'input'; output = tmp_path/'output'; recon = tmp_path/'recon'
     subject = 'D0001'
-    data = np.full((25,25,25),11138,dtype=np.int32)  # actual LUT inferior temporal sulcus
+    data = np.full((25,25,25),11138,dtype=np.int32)  # actual LUT middle temporal gyrus
     image = nib.MGHImage(data,np.eye(4))
     atlas_path = recon/'D1/mri/aparc.a2009s+aseg.mgz'; atlas_path.parent.mkdir(parents=True)
     nib.save(image,atlas_path)
@@ -117,8 +118,8 @@ def test_main_stages_filtered_variant_and_public_reader(tmp_path, monkeypatch, i
     pairs = root/f'derivatives/bipolar/sub-{subject}/ieeg/sub-{subject}_desc-bipolar_pairs.tsv'
     pd.DataFrame([dict(name=n,contact_1=a,contact_2=b,shaft='A') for n,(a,b) in zip(names,endpoints)]).to_csv(pairs,sep='\t',index=False)
     p.main(bids_root=str(root),recon_dir=str(recon),subject=subject,ref='bipolar',
-           roi_method='gaussian',output_root=str(output))
-    result = p.load_parcellation(str(output),'bipolar',processing=p.gaussian_processing())
+           roi_method=roi_method,output_root=str(output))
+    result = p.load_parcellation(str(output),'bipolar',processing=p.gaussian_processing() if roi_method == 'gaussian' else 'strict3p5mm')
     assert len(result) == int(include_consecutive)
     if include_consecutive:
         assert result['physical_index_gap'].tolist() == [1]
@@ -127,6 +128,13 @@ def test_main_stages_filtered_variant_and_public_reader(tmp_path, monkeypatch, i
     excluded_file = next(output.rglob('*_excludedpairs.tsv'))
     assert pd.read_csv(excluded_file,sep='\t')['name'].tolist() == [f'{subject}_A1-3']
     metadata = json.loads(next(output.rglob('*_aparc2009s.json')).read_text())
+    if roi_method == 'strict':
+        contacts = pd.read_csv(next(output.rglob('*_contacts.tsv')), sep='\t')
+        decisions = pd.read_csv(next(output.rglob('*_pairdecisions.tsv')), sep='\t')
+        assert len(decisions) == 1 + int(include_consecutive)
+        assert len(contacts) == 2 + int(include_consecutive)
+        assert contacts['roi'].eq('MTG').all()
+        assert decisions['valid_pair'].sum() == int(include_consecutive)
     assert metadata['excluded_pairs'] == 1
     assert metadata['retained_pairs'] == int(include_consecutive)
     assert all(path.read_bytes() == data for path,data in protected.items())

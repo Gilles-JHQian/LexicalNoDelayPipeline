@@ -1,5 +1,67 @@
 # Parcellation contracts and audit limitations (JIA-246)
 
+## JIA-257 strict endpoint variant
+
+Use `roi_method='strict'`, `ref='bipolar'`, `contact_method='gaussian'` (default),
+FWHM 3.5 mm and 4-sigma support: processing **`strict3p5mm`**. Existing midpoint
+`gauss3p5mm` and all historical defaults remain separate. `contact_method='center'`
+produces `strictcenter`. Nondefault Gaussian truncation/pair policy has an explicit
+longer entity, so different policies cannot overwrite the default variant.
+
+1. Validate real endpoints, all acquisitions, units, physical shaft indices and
+   stored midpoint using the existing Gaussian pair preparation. Classify each
+   unique contact used by any source pair once, including endpoints of excluded
+   gap pairs for a complete audit; this is not an inventory of unused contacts.
+2. At each contact, sample the same continuous physical Gaussian. Sum weights in
+   **GM / WM / other** and select the largest tissue class; a tie within 1e-12 of
+   total weight is ambiguous. This is plurality, not a >50% or optimized tissue
+   confidence threshold. Center mode uses one rounded voxel without edge clipping.
+   GM is mapped cortical anatomy except Unknown, plus explicit aseg hippocampus,
+   amygdala, thalamus, caudate, putamen, pallidum, accumbens and cerebellar cortex.
+   Normal white-matter labels and CC subdivisions are WM. CSF, unknown, mixed
+   brainstem/ventralDC, choroid plexus, hypointensities and unsupported labels are
+   other. This conservative explicit tissue policy is recorded in the sidecar;
+   the old sphere's broad eligible category is not assumed to mean gray matter.
+3. For GM contacts, reuse pooled gross-ROI/hemisphere voting with >=20% support
+   of the FULL kernel and the existing >80% runner-up Intersection gate. Non-GM
+   labels cannot win a GM ROI, but remain in the denominator. WM contacts are WM;
+   other/ambiguous contacts are Unknown. Unknown is never treated as white matter.
+4. Keep GM-GM only when both resolve to the same gross ROI AND hemisphere. Keep
+   GM-WM using the resolved GM endpoint. Different ROIs/hemispheres, GM-Unknown,
+   Intersection, WM-WM and unresolved endpoints are excluded. Physical index gaps
+   are excluded independently, even if their endpoint anatomy agrees. D0024/D0026
+   remain included; neither signals nor epoch channel arrays are rewritten.
+
+`strict_parcellation.assign_contacts(...)` owns built-in contact sampling and
+assignment. `strict_parcellation.combine_pairs(pairs, contacts, pair_policy=...)`
+is independent of the classifier and accepts alternate contact tables with
+`name, tissue, roi, label, hemi, fraction`; tissue values are `gray_matter`,
+`white_matter`, `other`, `ambiguous`. Names must be unique; all endpoints and
+finite [0,1] fractions are required. Callers are responsible for documenting
+alternate classifier provenance. `parcellation.main(..., contact_method=...)`
+selects the built-in producer; no dynamic imports or dataset-specific science.
+
+Outputs per subject: valid-only `*_aparc2009s.csv`, method JSON, `*_contacts.tsv`,
+`*_pairdecisions.tsv` (all source pairs), and `*_excludedpairs.tsv`. Decisions
+carry both endpoint assignments, tissue fractions, votes, relation, validity and
+all exclusion reasons. Pair coordinates stay at the true midpoint. Pair `fraction`
+is the minimum ROI support for same-ROI GM-GM, or the GM support for GM-WM;
+it is not a combined-kernel probability. The representative fine label comes
+from the GM endpoint, or the stronger endpoint for GM-GM with contact-name tie
+break. Both fine labels remain available: same gross ROI does not imply equal
+fine labels or downstream fine-label-derived groups (e.g. INS subregions).
+
+```python
+parcellation.main(..., ref='bipolar', roi_method='strict',
+                  contact_method='gaussian', fwhm_mm=3.5,
+                  output_root='/analysis/strict-trial/ND')
+parcellation.load_parcellation('/analysis/strict-trial/ND', 'bipolar',
+                              processing='strict3p5mm')
+```
+
+The tissue rule and inherited ROI thresholds are explicit trial choices. Numerical
+validation does not certify the inherited ACPC/tkRAS registration discrepancy.
+
 ## JIA-257 trial: midpoint Gaussian, FWHM 3.5 mm
 
 `roi_method='gaussian'` is an explicit alternative. The default FWHM is 3.5 mm,

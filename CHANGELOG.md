@@ -1,3 +1,14 @@
+## 2026-10-27 — JIA-257 strict endpoint parcellation
+
+Branch `feat/jia257-strict-endpoints`: assign each real contact with replaceable
+Gaussian/center classification, then retain same-ROI/hemisphere GM-GM or GM-WM
+using the GM endpoint. Default `strict3p5mm`; preserve adjacency filtering and
+all old methods. Add explicit GM/WM/other tissue plurality and audit tables for
+contacts/all pairs/exclusions. Custom contact tables feed the pure combination
+API. Existing acquisition/endpoint/midpoint checks and Gaussian sampler/ROI vote
+are reused. Synthetic tests cover tissue ambiguity, non-GM safety, symmetric pair
+rules, alternate classifiers, all-excluded output and public-reader round trips.
+
 ## 2026-10-27 — JIA-257 short Gaussian label
 
 Branch `fix/jia257-short-label`: shorten the default Gaussian processing entity
