@@ -1,3 +1,14 @@
+## 2026-10-27 — Midpoint Gaussian parcellation (JIA-257)
+
+`preprocess.parcellation` adds opt-in continuous-midpoint Gaussian voxel-center
+sampling (FWHM 3.5 mm, truncation 4 sigma), reusing gross-ROI weighted plurality
+and existing candidate/threshold policy. `shaft.physical_pair_indices` derives
+adjacency from authoritative physical shaft metadata, including composite names.
+Gaussian bipolar defaults to consecutive pairs and writes exclusions separately;
+signals and legacy sphere/center membership are unchanged. Explicit output_root
+supports staging; parameterized processing entities isolate methods. See
+docs/parcellation.md for geometry, provenance, selection and reader contracts.
+
 ## 2026-10-24 — Synchronized ROI contrasts (JIA-227)
 
 `stats.window_mean.assigned_welch` exposes explicit canonical label assignments

@@ -1,6 +1,6 @@
 """Assign each iEEG electrode an a2009s (Destrieux) atlas ROI.
 
-Two ROI-assignment methods are available via ``roi_method``:
+Three ROI-assignment methods are available via ``roi_method``:
 
 ``'center'`` (explicit opt-in)
     Assign the sampled center voxel: contact location for CAR, stored pair
@@ -16,6 +16,11 @@ Two ROI-assignment methods are available via ``roi_method``:
     is 20%; a runner-up >80% of the winner yields Intersection. WM/Unknown/
     hypointensity cannot compete. The center label is diagnostic only.
 
+``'gaussian'`` (explicit opt-in, FWHM 3.5 mm)
+    Weight atlas voxel centers by physical distance from the continuous contact
+    location / true bipolar midpoint. Pool and decide with the sphere's gross
+    ROI policy. Bipolar pairs require consecutive physical indices by default.
+
 Both methods write the same key columns -- ``center``, ``label``, ``roi``,
 ``hemi`` -- so ``decoding.parc_utils`` (which keys off ``roi`` and the a2009s
 sub-label in ``label``) works unchanged either way. Outputs are separated on
@@ -28,6 +33,7 @@ import logging
 import re
 import sys
 import os
+from pathlib import Path
 from mne_bids import BIDSPath
 import nibabel as nib
 import numpy as np
@@ -50,6 +56,7 @@ logger = logging.getLogger(__name__)
 ROI_MAPPING_VERSION = 'a2009s-gross-v2'
 CENTER_ASSIGNMENT_METHOD = 'center-voxel-v2'
 SPHERE_ASSIGNMENT_METHOD = 'sphere-gross-majority-v3'
+GAUSSIAN_ASSIGNMENT_METHOD = 'midpoint-gaussian-gross-v1'
 
 
 def load_roi_mapping(path=None):
@@ -315,7 +322,7 @@ def _hemisphere(labels):
     return "Mixed" if len(hemis) > 1 else "unknown"
 
 
-def _load_electrodes(bids_root, subject, description):
+def _load_electrodes(bids_root, subject, description, *, validate_acquisitions=False):
     """Read one derivative's electrodes.tsv for a subject."""
     paths = BIDSPath(
         root=os.path.join(bids_root, 'derivatives', description),
@@ -334,6 +341,23 @@ def _load_electrodes(bids_root, subject, description):
             f"for {subject}; using {paths[0]}"
         )
     table = pd.read_csv(paths[0], sep='\t')
+    if validate_acquisitions:
+        if table['name'].duplicated().any():
+            raise ValueError(f'Duplicate electrode names in {paths[0]}')
+        reference = table.set_index('name')[['x', 'y', 'z']].sort_index()
+        reference = reference * {'m': 1000., 'mm': 1.}[_electrode_units(paths[0])]
+        for other_path in paths[1:]:
+            other = pd.read_csv(other_path, sep='\t')
+            if other['name'].duplicated().any():
+                raise ValueError(f'Duplicate electrode names in {other_path}')
+            other = other.set_index('name')[['x', 'y', 'z']].sort_index()
+            other = other * {'m': 1000., 'mm': 1.}[_electrode_units(other_path)]
+            if not reference.index.equals(other.index) or not np.allclose(
+                reference.to_numpy(), other.to_numpy(), rtol=0, atol=1e-9, equal_nan=True
+            ):
+                raise ValueError(f'Electrode acquisitions disagree: {paths[0]} vs {other_path}')
+        if description == 'bipolar' and not np.isfinite(reference.to_numpy()).all():
+            raise ValueError(f'Nonfinite electrode coordinates in {paths[0]}')
     return table.dropna(subset=['x', 'y', 'z']).reset_index(drop=True), paths
 
 
@@ -485,7 +509,7 @@ def _assign_center(
     return elec_tsv
 
 
-def _sphere_gross_vote(voxel_labels, id_to_name, atlas_to_gross):
+def _sphere_gross_vote(voxel_labels, id_to_name, atlas_to_gross, *, weights=None):
     """Pool fine labels by (gross ROI, hemisphere), then rank eligible ROIs.
 
     All fractions use the entire sampled sphere as denominator. WM, Unknown
@@ -494,11 +518,18 @@ def _sphere_gross_vote(voxel_labels, id_to_name, atlas_to_gross):
     The most common fine label inside the winner is retained for downstream
     sub-label readers. Ties are deterministic and never favor the center voxel.
     """
-    ids, counts = np.unique(voxel_labels, return_counts=True)
-    total = int(counts.sum())
+    weighted = weights is not None
+    ids, inverse, counts = np.unique(voxel_labels, return_inverse=True, return_counts=True)
+    if weighted:
+        weights = np.asarray(weights, dtype=float)
+        if weights.shape != np.asarray(voxel_labels).shape or not np.isfinite(weights).all() or np.any(weights < 0):
+            raise ValueError('Voting weights must be finite, nonnegative and match voxel labels')
+        counts = np.bincount(inverse, weights=weights, minlength=len(ids))
+    total = float(counts.sum()) if weighted else int(counts.sum())
     if not total:
         raise ValueError('Cannot assign an empty sphere')
-    raw = sorted([(int(n), int(i), id_to_name.get(int(i), str(int(i))))
+    cast = float if weighted else int
+    raw = sorted([(cast(n), int(i), id_to_name.get(int(i), str(int(i))))
                   for i, n in zip(ids, counts)], key=lambda x: (-x[0], x[1]))
     groups = {}
     for count, label_id, label in raw:
@@ -517,9 +548,10 @@ def _sphere_gross_vote(voxel_labels, id_to_name, atlas_to_gross):
     fraction = winner['fraction'] if winner else 0.0
     final_roi = winner['roi'] if winner else 'Unknown'
     final_label = winner['label'] if winner else 'Unknown'
-    if winner is None or 5 * winner['count'] < total:
+    tolerance = 1e-12 * total if weighted else 0
+    if winner is None or 5 * winner['count'] < total - tolerance:
         final_roi = final_label = 'Unknown'
-    elif len(ranked) > 1 and 5 * ranked[1]['count'] > 4 * winner['count']:
+    elif len(ranked) > 1 and 5 * ranked[1]['count'] > 4 * winner['count'] + tolerance:
         # The strongest other gross ROI is sufficient: every later competitor
         # has <= its count. Integer arithmetic makes the 80% boundary exact.
         final_roi = final_label = 'Intersection'
@@ -540,7 +572,153 @@ def _sphere_gross_vote(voxel_labels, id_to_name, atlas_to_gross):
         result[ordinal + ' roi'] = ranked[index]['roi'] if len(ranked) > index else ''
         result[ordinal + ' roi hemi'] = ranked[index]['hemi'] if len(ranked) > index else ''
         result[ordinal + ' roi fraction'] = ranked[index]['fraction'] if len(ranked) > index else 0.0
+    if weighted:
+        for group in ranked:
+            group['weight'] = group.pop('count')
+            group['label_weight'] = group.pop('label_count')
+        result.pop('sphere_voxels')
+        excluded = {'white_matter': 0., 'unknown': 0.}
+        for weight, _, label in raw:
+            kind = _roi_kind(_gross_roi(label, atlas_to_gross), label)
+            if kind in excluded:
+                excluded[kind] += weight
+        result.update(
+            assignment_method=GAUSSIAN_ASSIGNMENT_METHOD,
+            roi_votes=json.dumps(ranked, separators=(',', ':')),
+            weight_sum=total, kernel_voxels=int(len(voxel_labels)),
+            white_matter_fraction=excluded['white_matter']/total,
+            unknown_fraction=excluded['unknown']/total,
+            eligible_fraction=sum(g['weight'] for g in ranked)/total,
+            winner_runnerup_margin=fraction-(ranked[1]['fraction'] if len(ranked)>1 else 0.),
+        )
     return result
+
+
+def gaussian_parameters(fwhm_mm=3.5, truncate_sigma=4.0):
+    """Return sigma and truncation radius in mm, independently of pair spacing."""
+    if not np.isfinite(fwhm_mm) or fwhm_mm <= 0 or not np.isfinite(truncate_sigma) or truncate_sigma <= 0:
+        raise ValueError('Gaussian FWHM and truncate_sigma must be finite and positive')
+    sigma = float(fwhm_mm / np.sqrt(8 * np.log(2)))
+    return sigma, float(sigma * truncate_sigma)
+
+
+def gaussian_processing(fwhm_mm=3.5, truncate_sigma=4.0, pair_policy='consecutive'):
+    """BIDS-safe variant ID pins width, support and physical-pair selection."""
+    gaussian_parameters(fwhm_mm, truncate_sigma)
+    if pair_policy not in ('consecutive', 'all'):
+        raise ValueError(f'Unknown pair_policy: {pair_policy!r}')
+    def token(value):
+        return format(float(value), '.12g').replace('.', 'p').replace('-', 'm').replace('+', '')
+    return (f'gaussfwhm{token(fwhm_mm)}mmtrunc{token(truncate_sigma)}sigma'
+            + ('adjacent' if pair_policy == 'consecutive' else 'allpairs'))
+
+
+def _prepare_gaussian_pairs(elec_tsv, bids_root, subject, units, pair_policy):
+    """Validate true endpoints, then split retained / excluded physical pairs."""
+    endpoints, source = _bipolar_endpoints(bids_root, subject, elec_tsv['name'])
+    if source != 'sidecar':
+        raise ValueError('Gaussian bipolar assignment requires an authoritative pair sidecar')
+    pairs = shaft.read_pair_sidecar(bids_root, subject)
+    if pairs['name'].duplicated().any():
+        raise ValueError('Duplicate names in bipolar pair sidecar')
+    pairs = pairs.set_index('name')
+    contacts, paths = _load_electrodes(bids_root, subject, 'clean', validate_acquisitions=True)
+    contact_units = _electrode_units(paths[0])
+    contact_xyz = {
+        _strip_subject_prefix(r['name'], subject): _to_mm(r[['x', 'y', 'z']].to_numpy(float), contact_units)
+        for _, r in contacts.iterrows()
+    }
+    result = elec_tsv.copy()
+    records = []
+    for _, row in result.iterrows():
+        name = row['name']; pair = pairs.loc[name]
+        n1, n2 = shaft.physical_pair_indices(pair)
+        c1, c2 = endpoints[name]
+        if c1 not in contact_xyz or c2 not in contact_xyz:
+            raise ValueError(f'Missing clean endpoints for {name}')
+        a, b = contact_xyz[c1], contact_xyz[c2]
+        if not np.isfinite([a, b]).all():
+            raise ValueError(f'Nonfinite clean endpoints for {name}')
+        midpoint = (a+b)/2
+        stored = _to_mm(row[['x', 'y', 'z']].to_numpy(float), units)
+        error = float(np.max(np.abs(stored-midpoint)))
+        if error > 1e-9:
+            raise ValueError(f'Stored midpoint differs from true endpoints: {name} ({error} mm)')
+        gap = abs(n2-n1)
+        records.append(dict(contact_1=c1, contact_2=c2, shaft=pair['shaft'],
+                            physical_index_1=n1, physical_index_2=n2, physical_index_gap=gap,
+                            pair_distance_mm=float(np.linalg.norm(a-b)),
+                            midpoint_error_mm=error, endpoint_source='sidecar',
+                            pair_policy=pair_policy, exclusion_reason='nonconsecutive_contacts'
+                            if pair_policy == 'consecutive' and gap != 1 else '',
+                            x=midpoint[0]/1000, y=midpoint[1]/1000, z=midpoint[2]/1000))
+    for column, values in pd.DataFrame(records, index=result.index).items():
+        result[column] = values
+    keep = result['exclusion_reason'].eq('')
+    return result.loc[keep].reset_index(drop=True), result.loc[~keep].reset_index(drop=True)
+
+
+def _gaussian_samples(xyz_mm, atlas_img, atlas_data, fwhm_mm, truncate_sigma):
+    """Sample a continuous, physical-mm Gaussian at atlas voxel centers.
+
+    Evaluate a spherical 4-sigma support by default, with no center rounding or
+    partial-volume integration. Outside-volume samples remain Unknown (ID 0)
+    in the denominator instead of shifting or clipping the Gaussian center.
+    """
+    sigma, radius = gaussian_parameters(fwhm_mm, truncate_sigma)
+    xyz = np.asarray(xyz_mm, dtype=float)
+    if xyz.shape != (3,) or not np.isfinite(xyz).all():
+        raise ValueError('Gaussian center must be a finite three-vector')
+    transform = np.asarray(atlas_img.header.get_vox2ras_tkr(), dtype=float)
+    inverse = np.linalg.inv(transform)
+    center = (inverse @ np.r_[xyz, 1.])[:3]
+    # Row norms bound each voxel-axis displacement even for an oblique affine.
+    extent = radius * np.linalg.norm(inverse[:3, :3], axis=1)
+    low = np.ceil(center-extent).astype(int)
+    high = np.floor(center+extent).astype(int)
+    shape = high-low+1
+    if np.any(shape <= 0) or np.prod(shape, dtype=float) > 2e6:
+        raise ValueError('Gaussian support is empty or exceeds 2 million candidate voxels')
+    grid = np.indices(tuple(shape)).reshape(3, -1).T + low
+    displacement = (grid-center) @ transform[:3, :3].T
+    distance2 = np.einsum('ij,ij->i', displacement, displacement)
+    inside_kernel = distance2 <= radius**2
+    grid = grid[inside_kernel]; distance2 = distance2[inside_kernel]
+    weights = np.exp(-distance2/(2*sigma*sigma))
+    inside_atlas = ((grid >= 0) & (grid < atlas_data.shape)).all(axis=1)
+    labels = np.zeros(len(grid), dtype=int)
+    labels[inside_atlas] = atlas_data[tuple(grid[inside_atlas].T)].astype(int)
+    return labels, weights, float(weights[~inside_atlas].sum())
+
+
+def _assign_gaussian(elec_tsv, atlas_img, atlas_data, id_to_name, atlas_to_gross,
+                     fwhm_mm=3.5, truncate_sigma=4.0, units='m'):
+    sigma, radius = gaussian_parameters(fwhm_mm, truncate_sigma)
+    records = []
+    for _, row in elec_tsv.iterrows():
+        xyz = _to_mm(row[['x', 'y', 'z']].to_numpy(float), units)
+        labels, weights, outside = _gaussian_samples(xyz, atlas_img, atlas_data, fwhm_mm, truncate_sigma)
+        result = _sphere_gross_vote(labels, id_to_name, atlas_to_gross, weights=weights)
+        ijk = np.rint(tkr_ras_to_voxel(xyz, atlas_img)).astype(int)
+        center_id = int(atlas_data[tuple(ijk)]) if ((ijk >= 0) & (ijk < atlas_data.shape)).all() else 0
+        result.update(center=id_to_name.get(center_id, str(center_id)), fwhm_mm=float(fwhm_mm),
+                      sigma_mm=sigma, truncate_sigma=float(truncate_sigma), truncation_radius_mm=radius,
+                      outside_atlas_fraction=outside/result['weight_sum'], mix=False,
+                      coordinate_units='m', coordinate_frame='FreeSurfer-tkRAS',
+                      sampling='voxel-centers-continuous-midpoint',
+                      normalization='all-kernel-weights-including-excluded-and-outside')
+        records.append(result)
+    # Keep the schema for subjects with no retained pairs.
+    if not records:
+        dummy = _sphere_gross_vote(np.array([0]), id_to_name, atlas_to_gross, weights=np.array([1.]))
+        for column in list(dummy)+['center','fwhm_mm','sigma_mm','truncate_sigma','truncation_radius_mm',
+                                    'outside_atlas_fraction','mix','coordinate_units','coordinate_frame',
+                                    'sampling','normalization']:
+            elec_tsv[column] = pd.Series(index=elec_tsv.index, dtype=object)
+    else:
+        for column, values in pd.DataFrame(records, index=elec_tsv.index).items():
+            elec_tsv[column] = values
+    return elec_tsv
 
 
 def _assign_sphere(elec_tsv, atlas_img, atlas_data, id_to_name, atlas_to_gross,
@@ -588,6 +766,10 @@ def main(
     roi_method: str = 'sphere',
     radius_mm: float = 3.0,
     config: str = None,
+    fwhm_mm: float = 3.5,
+    truncate_sigma: float = 4.0,
+    pair_policy: str = 'consecutive',
+    output_root: str = None,
     **kwargs
 ):
 
@@ -605,7 +787,7 @@ def main(
     ref : {"car", "bipolar"}
         Reference type. This decides which BIDS derivatives folder we use
         to read the electrodes.tsv ("clean" for car, "bipolar" for bipolar).
-    roi_method : {"center", "sphere"}
+    roi_method : {"center", "sphere", "gaussian"}
         How the ROI is decided. ``"center"`` (explicit opt-in) samples the atlas at
         the contact location (CAR) or stored midpoint (bipolar) only. Bipolar
         endpoint labels are retained for QC, not used to choose ROI/hemisphere.
@@ -614,11 +796,21 @@ def main(
     radius_mm : float
         Radius of the spherical neighborhood (in mm) for gross-ROI
         voting around each electrode. Only used when ``roi_method="sphere"``.
+    fwhm_mm, truncate_sigma : float
+        Gaussian full width at half maximum and spherical support in sigma.
+    pair_policy : {"consecutive", "all"}
+        Gaussian bipolar eligibility, using the authoritative physical shaft.
+        Other methods retain their historical channel membership.
+    output_root : str or None
+        Separate BIDS-like staging root for outputs; inputs still use bids_root.
     """
-    if roi_method not in ('center', 'sphere'):
+    if roi_method not in ('center', 'sphere', 'gaussian'):
         raise ValueError(
-            f"Unknown roi_method: {roi_method!r}; expected 'center' or 'sphere'"
+            f"Unknown roi_method: {roi_method!r}; expected center, sphere or gaussian"
         )
+    processing = (gaussian_processing(fwhm_mm, truncate_sigma, pair_policy)
+                  if roi_method == 'gaussian' else
+                  'center' if roi_method == 'center' else f'{radius_mm:g}mm')
     cfg = _config.load(config)
     bids_root = bids_root or cfg.bids_root
     recon_dir = recon_dir or cfg.recon_dir
@@ -630,7 +822,8 @@ def main(
     # coordinates are in the same RAS space as the validation CSVs used to
     # match the MATLAB pipeline.
     description = 'bipolar' if ref == 'bipolar' else 'clean'
-    elec_tsv, elec_path = _load_electrodes(bids_root, subject, description)
+    elec_tsv, elec_path = _load_electrodes(
+        bids_root, subject, description, validate_acquisitions=roi_method == 'gaussian')
     units = _electrode_units(elec_path[0])
 
     logger.info(f"Found electrode files: {elec_path}")
@@ -700,7 +893,17 @@ def main(
     # 5. Assign an ROI to every electrode
     # -------------------------------------------------------------------------
     logger.info(f"Assigning ROIs with roi_method={roi_method!r} (ref={ref!r})")
-    if roi_method == 'center':
+    excluded = None
+    if roi_method == 'gaussian':
+        if ref == 'bipolar':
+            elec_tsv, excluded = _prepare_gaussian_pairs(
+                elec_tsv, bids_root, subject, units, pair_policy)
+        else:
+            elec_tsv[['x', 'y', 'z']] = _to_mm(elec_tsv[['x', 'y', 'z']].to_numpy(float), units)/1000
+        elec_tsv = _assign_gaussian(
+            elec_tsv, atlas_img, atlas_data, id_to_name, atlas_to_gross,
+            fwhm_mm, truncate_sigma, units='m')
+    elif roi_method == 'center':
         elec_tsv = _assign_center(
             elec_tsv, subject, bids_root, ref,
             atlas_img, atlas_data, id_to_name, atlas_to_gross, units,
@@ -724,9 +927,8 @@ def main(
     #       sub-<subject>_proc-<center|Nmm>_aparc2009s.csv
     # The processing entity keeps the two ROI methods in separate files, since
     # downstream readers glob this folder by subject/ref only.
-    processing = 'center' if roi_method == 'center' else f'{radius_mm:g}mm'
     save_path = BIDSPath(
-        root=os.path.join(bids_root, 'derivatives', 'parcellation'),
+        root=os.path.join(output_root or bids_root, 'derivatives', 'parcellation'),
         subject=subject,
         suffix='aparc2009s',
         datatype=ref,
@@ -737,6 +939,28 @@ def main(
     save_path.mkdir(exist_ok=True)
     elec_tsv['mapping_version'] = ROI_MAPPING_VERSION
     elec_tsv.to_csv(save_path, index=False)
+    if roi_method == 'gaussian':
+        output = Path(str(save_path))
+        excluded_path = output.with_name(output.name.replace('_aparc2009s.csv', '_excludedpairs.tsv'))
+        if excluded is not None:
+            excluded.to_csv(excluded_path, sep='\t', index=False)
+        sigma, radius = gaussian_parameters(fwhm_mm, truncate_sigma)
+        metadata = dict(assignment_method=GAUSSIAN_ASSIGNMENT_METHOD,
+                        mapping_version=ROI_MAPPING_VERSION, processing=processing,
+                        subject=subject, reference=ref, fwhm_mm=fwhm_mm, sigma_mm=sigma,
+                        truncate_sigma=truncate_sigma, truncation_radius_mm=radius,
+                        pair_policy=pair_policy if ref == 'bipolar' else 'not-applicable',
+                        retained_pairs=len(elec_tsv), excluded_pairs=len(excluded) if excluded is not None else 0,
+                        excluded_table=str(excluded_path) if excluded is not None else None,
+                        source_electrodes=[str(p) for p in elec_path], source_units=units,
+                        atlas=str(atlas_path), output_coordinate_units='m',
+                        coordinate_frame='FreeSurfer-tkRAS',
+                        coordinate_frame_caveat='Input sidecars currently declare ACPC; inherited tkRAS interpretation needs upstream reconciliation (JIA-246).',
+                        sampling='voxel centers; continuous endpoint midpoint; no partial-volume integration',
+                        normalization='all sampled weights including WM/Unknown and outside-atlas Unknown',
+                        minimum_support=0.2, intersection_runnerup_ratio=0.8,
+                        weighted_threshold_relative_tolerance=1e-12)
+        output.with_suffix('.json').write_text(json.dumps(metadata, indent=2)+'\n')
     logger.info(f"Saved parcellated electrodes to {save_path}")
 
     print(elec_tsv)
@@ -762,12 +986,20 @@ if __name__ == "__main__":
                         help="Path to dataset.toml (default: $LEXPIPE_DATASET_CONFIG or upward search).")
     parser.add_argument("--ref", type=str, default='car', choices=['car', 'bipolar'],
                         help="Reference type: 'car' (monopolar) or 'bipolar'.")
-    parser.add_argument("--roi_method", type=str, default='sphere', choices=['center', 'sphere'],
+    parser.add_argument("--roi_method", type=str, default='sphere', choices=['center', 'sphere', 'gaussian'],
                         help="ROI assignment: 'sphere' (default, 3 mm radius, pooled gross ROI) "
                              "or 'center' (explicit electrode-location opt-in).")
     parser.add_argument("--radius_mm", type=float, default=3.0,
                         help="Sphere radius in mm/voxels for neighborhood voting "
                              "(only used with --roi_method sphere).")
+    parser.add_argument('--fwhm_mm', type=float, default=3.5,
+                        help='Gaussian FWHM in physical mm (default 3.5).')
+    parser.add_argument('--truncate_sigma', type=float, default=4.0,
+                        help='Gaussian support radius in sigma (default 4).')
+    parser.add_argument('--pair_policy', choices=['consecutive', 'all'], default='consecutive',
+                        help='Gaussian bipolar physical-contact selection (default consecutive).')
+    parser.add_argument('--output_root', default=None,
+                        help='Separate BIDS-like output root for staged parcellation.')
     parser.add_argument("--subject", type=str, default='D0027',
                         help="BIDS subject ID, e.g. 'D0019'.")
 

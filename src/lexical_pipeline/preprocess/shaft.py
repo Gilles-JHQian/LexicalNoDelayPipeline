@@ -89,6 +89,28 @@ def group_by_prefix(ch_names: Iterable[str]) -> dict[str, list[tuple[str, int]]]
     return groups
 
 
+def physical_pair_indices(row: Mapping[str, Any]) -> tuple[int, int]:
+    """Read contact indices relative to a pair sidecar's physical ``shaft``.
+
+    Never use the display-name n1/n2 fields: RHT17--RHT111 on shaft RHT1
+    means contacts 7--11, not 17--111. Missing/ambiguous shaft metadata fails
+    closed instead of guessing physical adjacency from a shortened EDF name.
+    """
+    prefix = row.get('shaft')
+    if not isinstance(prefix, str) or not prefix:
+        raise ValueError('Physical adjacency requires a nonempty pair-sidecar shaft')
+    indices = []
+    for field in ('contact_1', 'contact_2'):
+        name = row.get(field)
+        suffix = name[len(prefix):] if isinstance(name, str) and name.startswith(prefix) else ''
+        if not suffix.isdigit() or int(suffix) < 1:
+            raise ValueError(f'{field}={name!r} is inconsistent with physical shaft {prefix!r}')
+        indices.append(int(suffix))
+    if indices[0] == indices[1]:
+        raise ValueError('A bipolar pair must contain two distinct physical contacts')
+    return tuple(indices)
+
+
 # ---------------------------------------------------------------------------
 # Coordinates
 # ---------------------------------------------------------------------------
