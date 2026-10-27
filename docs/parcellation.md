@@ -1,5 +1,59 @@
 # Parcellation contracts and audit limitations (JIA-246)
 
+## JIA-257 trial: midpoint Gaussian, FWHM 3.5 mm
+
+`roi_method='gaussian'` is an explicit alternative. The default FWHM is 3.5 mm,
+sigma = FWHM / sqrt(8 ln 2) = 1.4863131505 mm. `truncate_sigma=4` gives a
+5.9452526020 mm spherical support. Both parameters are recorded separately.
+Sample weights exp(-distance_mm²/(2 sigma²)) at atlas voxel centers around the
+continuous midpoint recomputed from true clean endpoints; do not round the
+midpoint or scale the width with pair distance. The atlas header's tkRAS transform
+sets physical distances, including anisotropic geometry. Sampling is a voxel-center
+approximation, not partial-volume integration. Out-of-volume centers contribute
+Unknown weight; the kernel is neither shifted nor clipped to an edge voxel.
+
+Gaussian voting reuses the sphere's fine-to-gross map, hemisphere separation,
+candidate exclusions and decision rules: support >=20% of ALL kernel weight;
+runner-up >80% of the winner gives Intersection. WM/Unknown/hypointensity remain
+in the denominator. Weighted threshold comparisons tolerate 1e-12 of total
+weight for floating-point equality. These inherited thresholds are a controlled
+first comparison, not independently optimized Gaussian thresholds.
+
+For bipolar, `pair_policy='consecutive'` requires an authoritative pair sidecar
+with physical `shaft`. `shaft.physical_pair_indices()` strips that exact prefix
+from endpoint names; it never uses the display n1/n2 fields. RHT19--RHT110 on
+RHT1 is consecutive (9--10). Missing shaft metadata, duplicate names, inconsistent
+acquisitions/units, missing endpoints or midpoint disagreement >1e-9 mm fail
+closed. Retain only absolute physical index difference 1. Existing signal files
+are not rebuilt or filtered; this trial selects rows in its own parcellation.
+An explicit `pair_policy='all'` remains available for sensitivity comparisons.
+No whole-subject exclusion is applied to D0024/D0026.
+
+The default variant is `proc-gaussfwhm3p5mmtrunc4sigmaadjacent`. Width, truncation
+and pair policy are encoded by `gaussian_processing()`. `output_root` directs
+all products to a separate BIDS-like root while reading inputs from `bids_root`:
+
+```bash
+python -m lexical_pipeline.preprocess.parcellation \
+  --config /dataset/BIDS/code/dataset.toml --subject D0134 --ref bipolar \
+  --roi_method gaussian --fwhm_mm 3.5 --truncate_sigma 4 \
+  --pair_policy consecutive --output_root /analysis/gaussian-trial/ND
+```
+
+Each subject writes the usual `*_aparc2009s.csv`, a matching JSON method
+sidecar and `*_excludedpairs.tsv`. CSV rows contain retained pairs only; excluded
+rows retain endpoints, physical indices, distance and reason. Gaussian CSVs use
+metres explicitly, carry `assignment_method=midpoint-gaussian-gross-v1`, parameters,
+pooled ROI weights/fractions, selected and representative fine labels, runner-up
+margin, WM/Unknown/eligible fractions and outside-atlas weight. Fractions describe
+anatomical support, not signal contribution. The public reader accepts the exact
+new processing ID; downstream users must pin both this root and processing ID.
+Legacy sphere/center tables, defaults, epochs and frozen models are unchanged.
+
+The inherited tkRAS versus ACPC sidecar discrepancy below remains unresolved:
+this implementation verifies numeric geometry and midpoint consistency, not
+independent anatomical registration. The JSON sidecar records that limitation.
+
 `preprocess.parcellation.load_roi_mapping()` is the canonical mapping loader.
 It rejects missing columns, empty cells and duplicate fine labels and ignores
 CSV comments. `ROI_MAPPING_VERSION = "a2009s-gross-v2"` is recorded in newly

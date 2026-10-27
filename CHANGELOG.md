@@ -1,3 +1,17 @@
+## 2026-10-27 — JIA-257 midpoint Gaussian parcellation
+
+Branch `feat/jia257-midpoint-gaussian`: opt-in physical-mm Gaussian voting at
+continuous true bipolar midpoints, FWHM 3.5 mm and separate 4-sigma truncation.
+Reuse pooled gross ROI/hemisphere decisions and candidate exclusions; record
+weighted support, excluded mass and method parameters. Select consecutive
+physical contact indices from authoritative pair sidecars, with composite-name
+validation and separate excluded-pair tables. Add staging output_root and
+parameterized processing names. Legacy sphere/center behavior and production
+signals/defaults remain unchanged. Kernel tests cover independent full-volume
+sampling, anisotropic geometry, boundaries, pooled thresholds, physical gaps,
+empty retained subjects and public output readers. Dataset drivers own batch
+execution and the explicit trial cohort. See docs/parcellation.md.
+
 ## 2026-10-27 — JIA-84 epoch waveform backup retention
 
 Branch `feat/jia84-epoch-retention`: monthly root-relative subtree exclusions
