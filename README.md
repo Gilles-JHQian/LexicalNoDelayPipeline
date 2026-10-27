@@ -52,7 +52,7 @@ Phase 1 (agnostic leaf modules): `decoding.decoder`, `decoding.cross_decoder`,
 
 JIA-257 adds `--roi_method gaussian --fwhm_mm 3.5 --truncate_sigma 4`
 with consecutive physical bipolar contacts by default. Use `--output_root`
-to stage an isolated variant and pin `gaussfwhm3p5mmtrunc4sigmaadjacent` in
+to stage an isolated variant and pin `gauss3p5mm` in
 readers. See [the Gaussian contract](docs/parcellation.md) for weighted voting,
 excluded-pair audits and the inherited coordinate-frame caveat.
 

@@ -1,3 +1,12 @@
+## 2026-10-27 — JIA-257 short Gaussian label
+
+Branch `fix/jia257-short-label`: shorten the default Gaussian processing entity
+to `gauss3p5mm`; preserve full parameters in sidecars and distinct expanded names
+for nondefault truncation/pair policy. No voting or pair-selection changes.
+Existing long-name tables remain readable; the accepted trial gains short-name
+aliases without rewriting its frozen output hashes. Fix missing-file guidance
+so the compact Gaussian name is not mistaken for a sphere radius.
+
 ## 2026-10-27 — JIA-257 midpoint Gaussian parcellation
 
 Branch `feat/jia257-midpoint-gaussian`: opt-in physical-mm Gaussian voting at
