@@ -53,3 +53,16 @@ class RelocationTests(unittest.TestCase):
         manifest=self.copy();other=self.base/'unrelated';other.mkdir();(other/'keep').write_text('keep')
         with self.assertRaises(core.GuardError): relocate.retire_verified(other,self.target,manifest)
         self.assertEqual((other/'keep').read_text(),'keep')
+    def test_sidecar_preserves_adjacent_metadata(self):
+        (self.source/'panel.canvas.json').write_text('metadata')
+        report=relocate.relocate_file(self.source/'data',self.target/'data',self.catalog)
+        self.assertEqual(report['status'],'complete')
+        self.assertTrue((self.source/'data').is_symlink())
+        self.assertEqual((self.source/'data').read_bytes(),b'original scientific payload')
+        self.assertEqual((self.source/'panel.canvas.json').read_text(),'metadata')
+    def test_sidecar_existing_target_is_never_overwritten(self):
+        self.target.mkdir();(self.target/'data').write_bytes(b'existing')
+        with self.assertRaises(core.GuardError):
+            relocate.relocate_file(self.source/'data',self.target/'data',self.catalog)
+        self.assertEqual((self.target/'data').read_bytes(),b'existing')
+        self.assertFalse((self.source/'data').is_symlink())
