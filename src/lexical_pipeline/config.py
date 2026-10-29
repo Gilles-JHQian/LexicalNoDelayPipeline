@@ -80,7 +80,9 @@ class DatasetConfig:
 
     @property
     def result_root(self) -> str:
-        return self.path("paths", "result_root")
+        from .storage import require_dataset_output
+        value = self.path("paths", "result_root") or self.bids_root
+        return str(require_dataset_output(value, self.bids_root, allow_bids_root=True))
 
     @property
     def eeg_dir(self) -> str:
