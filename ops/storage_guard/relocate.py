@@ -121,3 +121,48 @@ def relocate(source: Path, target: Path, catalog: Path, *, workers=4):
     result = core.execute_missing_plan(plan, catalog_root=catalog, root_id=source.name,
                                        workers=workers, metadata_policy='source-times')
     return retire_verified(source, target, result.manifest_path)
+
+
+def relocate_file(source: Path, target: Path, catalog: Path):
+    """Relocate one quiescent sidecar without moving adjacent figure metadata."""
+    source, target = checked_path(source), checked_path(target)
+    if not source.is_file() or source.name != target.name or os.path.lexists(target):
+        raise core.GuardError('file relocation requires a regular source, identical basename and absent target')
+    if source == target:
+        raise core.GuardError('source and target must differ')
+    target.parent.mkdir(parents=True, exist_ok=True)
+    entry = core.Entry.from_path(source.parent, source)
+    plan = core.plan_missing(source.parent, target.parent, entries=[entry],
+                             existing_policy='require-match', verify_existing_hashes=True,
+                             require_complete_source=False)
+    import hashlib
+    root_id = 'sidecar-' + hashlib.sha256(os.fsencode(source)).hexdigest()[:16]
+    result = core.execute_missing_plan(plan, catalog_root=catalog, root_id=root_id,
+                                       workers=1, metadata_policy='source-times')
+    _, entries, _ = core.read_manifest(result.manifest_path, require_sidecar=True)
+    verified = entries[0]
+    target_before = core.Entry.from_path(target.parent, target)
+    if (not core._same_source(entry, core.Entry.from_path(source.parent, source))
+            or core.sha256_file(source) != verified.content_sha256
+            or core.sha256_file(target) != verified.content_sha256):
+        raise core.GuardError('sidecar changed before retirement')
+    evidence = result.manifest_path.parent / 'relocation.json'
+    report = dict(source=str(source), target=str(target), source_type='file',
+                  manifest=str(result.manifest_path), manifest_sha256=result.manifest_sha256,
+                  files=1, bytes=entry.size_bytes, status='verified', requires_quiescent_writers=True)
+    _write(evidence, report)
+    alias = source.with_name('.' + source.name + '.relocation-' + uuid.uuid4().hex[:10])
+    os.symlink(target, alias)
+    try:
+        if (not core._same_source(entry, core.Entry.from_path(source.parent, source))
+                or not core._same_source(target_before, core.Entry.from_path(target.parent, target))):
+            raise core.GuardError('sidecar changed before alias switch')
+        report['status'] = 'switch-intent'
+        _write(evidence, report)
+        os.replace(alias, source)
+    finally:
+        if alias.is_symlink():
+            alias.unlink()
+    report['status'] = 'complete'
+    _write(evidence, report)
+    return report
