@@ -35,3 +35,13 @@ reported as explicitly preliminary model-conditional diagnostics pending that
 audit, not as calibrated scientific discoveries or population prevalence.
 Both tails may respond in a mixed-direction ROI. Count excess is not prevalence.
 Reference: https://fsl.fmrib.ox.ac.uk/fsl/docs/statistics/palm/joint_inference.html
+
+## Shared driver contract
+
+New runs use `directional-roi-v1` / `directional-roi-hemispheres-v1` and an explicit
+`dataset` field. `roi_contrast_io.validate_config` checks unique canonical identity,
+complete subject/reference/task groups and the unchanged BH family.
+`expected_artifacts` lists cache, signed-null H5, raw/BH tables, audits and validation
+products independent of dataset size. Historical `up-`/`nd-` schemas are accepted
+for reading. Drivers retain source acceptance and must call the shared storage
+guard before every production write; all products/logs remain in dataset BIDS.
