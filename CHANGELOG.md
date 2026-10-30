@@ -1,3 +1,10 @@
+## 2026-10-29 — Shared ROI artifact contract (JIA-227)
+
+`stats.roi_contrast_io` defines the dataset-independent pooled/hemisphere schema,
+required artifact layout and token/group/family identity checks. ND and UP drivers
+share this contract; historical schemas remain readable without rewriting frozen
+provenance. Existing Welch, ranks, ROI aggregation and BH are unchanged.
+
 ## 2026-10-27 — JIA-257 strict endpoint parcellation
 
 Branch `feat/jia257-strict-endpoints`: assign each real contact with replaceable

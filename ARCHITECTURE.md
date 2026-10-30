@@ -1,3 +1,10 @@
+## 2026-10-29 — Shared ROI artifact contract (JIA-227)
+
+`stats.roi_contrast_io` defines the dataset-independent pooled/hemisphere schema,
+required artifact layout and token/group/family identity checks. ND and UP drivers
+share this contract; historical schemas remain readable without rewriting frozen
+provenance. Existing Welch, ranks, ROI aggregation and BH are unchanged.
+
 ## Production storage contract — 2026-10-29 (JIA-267)
 
 User mandate: Avalon stores only small summaries and visualization deliverables/caches.
