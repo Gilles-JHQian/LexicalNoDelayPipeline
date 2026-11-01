@@ -71,7 +71,8 @@ def test_roi_independent_hand_calculation_and_subject_weighting():
     assert invalid['method1']['n_electrodes'] == 3
 
 
-def test_null_constants_extreme_opposite_and_mixed_direction():
+@pytest.mark.parametrize('weighting', ['subject_equal', 'electrode_equal'])
+def test_null_constants_extreme_opposite_and_mixed_direction(weighting):
     labels = np.array([False]*20+[True]*20)
     plan = token_label_plan(labels, n_perm=999, seed=2)
     rng = np.random.default_rng(1)
@@ -85,7 +86,7 @@ def test_null_constants_extreme_opposite_and_mixed_direction():
         t = assigned_welch(noise + labels[:, None]*effect, plan)['statistic']
         ranks = directional_ranks(t)
         for direction, sign in [('NwWd', 1), ('WdNw', -1)]:
-            result = combine_roi(ranks[direction], subjects)
+            result = combine_roi(ranks[direction], subjects, fisher_weighting=weighting)
             for method in result:
                 if np.all(effect*sign < 0):
                     assert result[method]['p_raw'] > .9
@@ -106,3 +107,42 @@ def test_plan_validation_and_insufficient_support():
         assigned_welch(data, np.ones((4, 4)))
     result = combine_roi(np.ones((5, 2)), ['a', 'b'])
     assert result['method3']['reason'] == 'insufficient_coverage'
+
+
+def test_direct_fisher_unequal_coverage_and_exact_subject_contributions():
+    p = np.array([[.001, .001, .9], [.2, .2, .0001], [.5, .5, .5], [1., 1., 1.]])
+    kw = dict(min_subjects=2, min_electrodes=3)
+    old = combine_roi(p, ['a', 'a', 'b'], **kw)
+    new = combine_roi(p, ['a', 'a', 'b'], fisher_weighting='electrode_equal', **kw)
+    expected = np.array([sum(-2*np.log(value) for value in row) for row in p])
+    np.testing.assert_allclose(new['method3']['null'], expected[1:])
+    assert new['method3']['statistic'] == pytest.approx(expected[0])
+    assert new['method3']['p_raw'] == .25
+    assert old['method3']['p_raw'] == .5  # changing relative weights changes ranks
+    np.testing.assert_allclose(new['method3']['subject_statistic'], [-4*np.log(.001), -2*np.log(.9)])
+    for key in old['method1']:
+        np.testing.assert_equal(old['method1'][key], new['method1'][key])
+    reordered = combine_roi(p[:, [2, 0, 1]], ['z', 'x', 'x'], fisher_weighting='electrode_equal', **kw)
+    np.testing.assert_allclose(reordered['method3']['null'], new['method3']['null'])
+    assert reordered['method3']['p_raw'] == new['method3']['p_raw']
+
+
+def test_direct_fisher_balanced_coverage_scale_ties_and_fixed_invalidity():
+    p = directional_ranks(np.random.default_rng(52).normal(size=(101, 6)))['NwWd']
+    kw = dict(min_subjects=3, min_electrodes=6)
+    subjects = np.repeat(['a', 'b', 'c'], 2)
+    old = combine_roi(p, subjects, **kw)['method3']
+    new = combine_roi(p, subjects, fisher_weighting='electrode_equal', **kw)['method3']
+    np.testing.assert_allclose(new['null'], old['null']*6)
+    assert new['statistic'] == pytest.approx(old['statistic']*6)
+    assert new['p_raw'] == old['p_raw']
+    tied = combine_roi(np.full((10, 6), .5), subjects, fisher_weighting='electrode_equal', **kw)['method3']
+    assert tied['p_raw'] == 1.
+    p[10, 0] = np.nan
+    invalid = combine_roi(p, subjects, fisher_weighting='electrode_equal', **kw)['method3']
+    assert invalid['reason'] == 'invalid_partial_test' and np.isnan(invalid['p_raw'])
+    assert invalid['n_electrodes'] == 6 and invalid['invalid_electrodes'] == 1
+    empty = combine_roi(np.empty((10, 0)), [], fisher_weighting='electrode_equal')['method3']
+    assert empty['reason'] == 'insufficient_coverage' and np.isnan(empty['statistic'])
+    with pytest.raises(ValueError, match='Fisher weighting'):
+        combine_roi(p, subjects, fisher_weighting='direct_typo')

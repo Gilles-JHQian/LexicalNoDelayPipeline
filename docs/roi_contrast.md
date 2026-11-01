@@ -45,3 +45,21 @@ complete subject/reference/task groups and the unchanged BH family.
 products independent of dataset size. Historical `up-`/`nd-` schemas are accepted
 for reading. Drivers retain source acceptance and must call the shared storage
 guard before every production write; all products/logs remain in dataset BIDS.
+
+## Direct Fisher option (2026-11-01)
+
+`combine_roi(..., fisher_weighting="electrode_equal")` implements
+T = sum_e[-2 log(p_e)] over all ROI members. It transforms every assignment row
+identically and compares with that synchronized empirical null. It does not use
+an independent Fisher chi-square distribution. `subject_statistic` contains each
+subject's **sum**, and these sums add to the ROI statistic (up to rounding).
+Default `subject_equal` retains both averaging levels; method1 always retains
+subject-equal threshold fractions. Empty/invalid ROIs retain the existing NA rule.
+
+Removing a fixed normalization changes scale only. Removing within-subject
+normalization changes relative contributions when electrode counts differ and
+can change p/q. Neither rule guarantees greater power or population inference.
+Drivers must name the weighting in config/results, retain subject counts and
+contributions, recompute null/raw/BH together, and preserve the old version.
+No any-weighting significance decision is defined; scientific limitations above
+remain. Historical configs without this key mean subject_equal.

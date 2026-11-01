@@ -67,16 +67,20 @@ def directional_ranks(statistics):
 
 
 def combine_roi(pvalues, subjects, *, threshold=.05, min_subjects=5,
-                min_electrodes=10):
+                min_electrodes=10, fisher_weighting='subject_equal'):
     """Return separate enrichment and Fisher-NPC tests for one fixed ROI.
 
-    Equal electrodes within subject, equal subjects across ROI; no sign or
-    significance selection. Every row is combined identically. A missing partial
+    Method 1 and default Fisher: equal electrodes within subject, equal subjects
+    across ROI. Fisher ``electrode_equal`` instead sums -2 log(p) over all members;
+    its subject_statistic contains per-subject sums. No sign or significance
+    selection. Every row is combined identically. A missing partial
     test makes the entire ROI non-testable, never a reduced denominator.
     Outer ties are conservative (including roundoff-equivalent values).
     """
     p = np.asarray(pvalues, dtype=float)
     subjects = np.asarray(subjects)
+    if fisher_weighting not in ('subject_equal', 'electrode_equal'):
+        raise ValueError('Unknown Fisher weighting')
     if (p.ndim != 2 or len(p) < 2 or subjects.shape != (p.shape[1],)
             or not 0 < threshold < 1
             or not isinstance(min_subjects, (int, np.integer)) or min_subjects < 1
@@ -93,6 +97,9 @@ def combine_roi(pvalues, subjects, *, threshold=.05, min_subjects=5,
         by_subject = (np.column_stack([evidence[:, subjects == s].mean(axis=1) for s in groups])
                       if len(groups) else np.empty((len(p), 0)))
         combined = by_subject.mean(axis=1) if len(groups) else np.full(len(p), np.nan)
+        if method == 'method3' and fisher_weighting == 'electrode_equal' and len(groups):
+            by_subject = np.column_stack([evidence[:, subjects == s].sum(axis=1) for s in groups])
+            combined = evidence.sum(axis=1)
         draws, observed = combined[1:], combined[0]
         outer = float((1 + np.sum((draws >= observed) | np.isclose(draws, observed, rtol=1e-12, atol=0))) / len(p)) if not reason else np.nan
         result[method] = dict(statistic=observed, p_raw=outer, null=draws,

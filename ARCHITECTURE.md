@@ -1,3 +1,13 @@
+## 2026-11-01 — Explicit direct Fisher combination (JIA-227)
+
+`combine_roi(..., fisher_weighting="electrode_equal")` sums -2 log(p) over
+all fixed ROI members for the observed and every synchronized permutation row.
+Per-subject contributions become sums; larger implants supply more terms.
+The default `subject_equal` and method1 are unchanged. Invalidity, coverage,
+empirical tails and conservative ties remain shared. No chi-square inference.
+The artifact config accepts only these explicit weighting identifiers.
+Branch: feat/jia227-direct-fisher. See docs/roi_contrast.md.
+
 ## 2026-10-29 — Shared ROI artifact contract (JIA-227)
 
 `stats.roi_contrast_io` defines the dataset-independent pooled/hemisphere schema,

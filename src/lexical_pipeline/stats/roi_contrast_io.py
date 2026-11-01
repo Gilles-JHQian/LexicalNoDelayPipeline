@@ -17,6 +17,8 @@ def validate_config(config, *, hemispheres=False):
         raise ValueError('Unsupported ROI artifact schema')
     if config['schema'] == suffix and not config.get('dataset'):
         raise ValueError('Common ROI schema requires explicit dataset identity')
+    if config.get('fisher_weighting', 'subject_equal') not in ('subject_equal', 'electrode_equal'):
+        raise ValueError('Unknown Fisher weighting')
     tokens, labels = config['canonical']['tokens'], config['canonical']['labels']
     if (not tokens or len(tokens) != len(set(tokens)) or len(tokens) != len(labels)
             or set(labels) != {'Word', 'Nonword'}):
