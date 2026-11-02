@@ -1,3 +1,14 @@
+## 2026-11-01 — Gaussian WM-majority gate (JIA-227/JIA-257)
+
+Add opt-in white_matter_policy="majority50" to midpoint Gaussian parcellation.
+Full-kernel WM strictly >0.5 takes priority over eligible-ROI assignment; at
+<=0.5 WM stays out of the existing 20% support / 80% competitor ranking.
+Processing gauss3p5mmwm50 and assignment midpoint-gaussian-wmmajority-v1
+isolate this policy. Fractions, kernel and physical-pair selection are unchanged;
+WM rows expose total WM support and strongest WM fine label, while roi_votes
+and eligible_winner_fraction retain the eligible-ROI evidence. Default methods
+remain unchanged. Branch feat/jia227-wm-majority; see docs/parcellation.md.
+
 ## 2026-11-01 — Explicit direct Fisher combination (JIA-227)
 
 `combine_roi(..., fisher_weighting="electrode_equal")` sums -2 log(p) over
