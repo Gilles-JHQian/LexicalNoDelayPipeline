@@ -1,3 +1,22 @@
+# Midpoint Gaussian with a WM-majority gate
+
+Use `roi_method="gaussian", white_matter_policy="majority50"` (CLI
+`--white_matter_policy majority50`) with the existing FWHM3.5mm, 4-sigma,
+consecutive-pair settings. Output processing is `gauss3p5mmwm50`.
+The full-kernel white-matter fraction strictly greater than 0.5 produces ROI
+`WM`, before the usual eligible-ROI thresholds. At exactly 0.5 or below,
+WM never participates in ranking; Unknown and support/Intersection rules
+retain their previous behavior. The denominator is never renormalized to gray
+matter. Existing WM tissue definitions and coordinates are unchanged.
+
+On WM rows, fraction/selected_roi/selected_label describe WM and label_fraction
+its strongest fine label. Hemisphere follows that fine label. roi_votes,
+winner_runnerup_margin and eligible_winner_fraction retain the strongest
+eligible ROI diagnostics; they do not include WM candidates. Non-WM values
+remain identical to the original Gaussian rule. Unknown still uses existing
+semantics. JSON records the policy/threshold/comparison and new assignment ID.
+No historical table or model is implicitly relabeled.
+
 # Parcellation contracts and audit limitations (JIA-246)
 
 ## JIA-257 strict endpoint variant

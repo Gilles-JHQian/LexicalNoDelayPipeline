@@ -88,7 +88,7 @@ def test_invalid_width_and_truncation(value):
 
 
 @pytest.mark.parametrize('include_consecutive', [True, False])
-@pytest.mark.parametrize('roi_method', ['gaussian', 'strict'])
+@pytest.mark.parametrize('roi_method', ['gaussian', 'strict', 'gaussian_wm'])
 def test_main_stages_filtered_variant_and_public_reader(tmp_path, monkeypatch, include_consecutive, roi_method):
     root = tmp_path/'input'; output = tmp_path/'output'; recon = tmp_path/'recon'
     subject = 'D0001'
@@ -118,8 +118,9 @@ def test_main_stages_filtered_variant_and_public_reader(tmp_path, monkeypatch, i
     pairs = root/f'derivatives/bipolar/sub-{subject}/ieeg/sub-{subject}_desc-bipolar_pairs.tsv'
     pd.DataFrame([dict(name=n,contact_1=a,contact_2=b,shaft='A') for n,(a,b) in zip(names,endpoints)]).to_csv(pairs,sep='\t',index=False)
     p.main(bids_root=str(root),recon_dir=str(recon),subject=subject,ref='bipolar',
-           roi_method=roi_method,output_root=str(output))
-    result = p.load_parcellation(str(output),'bipolar',processing=p.gaussian_processing() if roi_method == 'gaussian' else 'strict3p5mm')
+           roi_method='gaussian' if roi_method == 'gaussian_wm' else roi_method,output_root=str(output),
+           white_matter_policy='majority50' if roi_method == 'gaussian_wm' else 'exclude')
+    result = p.load_parcellation(str(output),'bipolar',processing=('gauss3p5mmwm50' if roi_method == 'gaussian_wm' else p.gaussian_processing() if roi_method == 'gaussian' else 'strict3p5mm'))
     assert len(result) == int(include_consecutive)
     if include_consecutive:
         assert result['physical_index_gap'].tolist() == [1]
@@ -139,3 +140,27 @@ def test_main_stages_filtered_variant_and_public_reader(tmp_path, monkeypatch, i
     assert metadata['retained_pairs'] == int(include_consecutive)
     assert all(path.read_bytes() == data for path,data in protected.items())
     assert not (root/'derivatives/parcellation').exists()
+
+
+@pytest.mark.parametrize('wm,expected', [(0.499999,'A'),(.5,'A'),(.500001,'WM'),(.9,'WM')])
+def test_wm_majority_strict_boundary_and_priority(wm, expected):
+    labels=np.array([1,2]); lut={1:'Left-Cerebral-White-Matter',2:'ctx_lh_A'}
+    vote=p._sphere_gross_vote(labels,lut,{'ctx_lh_A':'A(L)'},
+                             weights=np.array([wm,1-wm]),white_matter_policy='majority50')
+    assert vote['roi']==expected
+    assert vote['assignment_method']==p.GAUSSIAN_WM_MAJORITY_METHOD
+    assert vote['fraction']==pytest.approx(wm if expected=='WM' else 1-wm)
+    assert [g['roi'] for g in json.loads(vote['roi_votes'])]==['A']
+    assert vote['eligible_winner_fraction']==pytest.approx(1-wm)
+    assert vote['hemi']=='L'
+
+
+def test_wm_majority_pools_labels_and_preserves_eligible_rules():
+    lut={0:'Unknown',1:'Left-Cerebral-White-Matter',2:'Right-Cerebral-White-Matter',3:'ctx_lh_A',4:'ctx_lh_B'}
+    mapping={'ctx_lh_A':'A(L)','ctx_lh_B':'B(L)'}
+    for weights,expected in [([.0,.3,.21,.25,.24],'WM'),([.3,.5,0,.1,.1],'Unknown'),([0,.5,0,.26,.24],'Intersection')]:
+        vote=p._sphere_gross_vote(np.arange(5),lut,mapping,weights=np.array(weights),white_matter_policy='majority50')
+        assert vote['roi']==expected
+    assert p.gaussian_processing(white_matter_policy='majority50')=='gauss3p5mmwm50'
+    assert p.gaussian_processing()=='gauss3p5mm'
+    with pytest.raises(ValueError): p.gaussian_processing(white_matter_policy='bad')

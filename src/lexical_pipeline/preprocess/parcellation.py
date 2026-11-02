@@ -62,6 +62,7 @@ ROI_MAPPING_VERSION = 'a2009s-gross-v2'
 CENTER_ASSIGNMENT_METHOD = 'center-voxel-v2'
 SPHERE_ASSIGNMENT_METHOD = 'sphere-gross-majority-v3'
 GAUSSIAN_ASSIGNMENT_METHOD = 'midpoint-gaussian-gross-v1'
+GAUSSIAN_WM_MAJORITY_METHOD = 'midpoint-gaussian-wmmajority-v1'
 
 
 def load_roi_mapping(path=None):
@@ -514,7 +515,7 @@ def _assign_center(
     return elec_tsv
 
 
-def _sphere_gross_vote(voxel_labels, id_to_name, atlas_to_gross, *, weights=None):
+def _sphere_gross_vote(voxel_labels, id_to_name, atlas_to_gross, *, weights=None, white_matter_policy="exclude"):
     """Pool fine labels by (gross ROI, hemisphere), then rank eligible ROIs.
 
     All fractions use the entire sampled sphere as denominator. WM, Unknown
@@ -523,7 +524,11 @@ def _sphere_gross_vote(voxel_labels, id_to_name, atlas_to_gross, *, weights=None
     The most common fine label inside the winner is retained for downstream
     sub-label readers. Ties are deterministic and never favor the center voxel.
     """
+    if white_matter_policy not in ('exclude', 'majority50'):
+        raise ValueError('Unknown white_matter_policy')
     weighted = weights is not None
+    if not weighted and white_matter_policy != 'exclude':
+        raise ValueError('WM majority policy requires Gaussian weighted voting')
     ids, inverse, counts = np.unique(voxel_labels, return_inverse=True, return_counts=True)
     if weighted:
         weights = np.asarray(weights, dtype=float)
@@ -596,6 +601,18 @@ def _sphere_gross_vote(voxel_labels, id_to_name, atlas_to_gross, *, weights=None
             eligible_fraction=sum(g['weight'] for g in ranked)/total,
             winner_runnerup_margin=fraction-(ranked[1]['fraction'] if len(ranked)>1 else 0.),
         )
+        if white_matter_policy == 'majority50':
+            result.update(assignment_method=GAUSSIAN_WM_MAJORITY_METHOD,
+                          white_matter_policy=white_matter_policy,
+                          eligible_winner_fraction=fraction)
+            if result['white_matter_fraction'] > .5:
+                wm = [(weight, label) for weight, _, label in raw
+                      if _roi_kind(_gross_roi(label, atlas_to_gross), label) == 'white_matter']
+                weight, label = wm[0]  # deterministic strongest WM fine label
+                result.update(roi='WM', label=label, hemi=_hemisphere([label]),
+                              selected_roi='WM', selected_label=label,
+                              fraction=result['white_matter_fraction'],
+                              label_fraction=weight/total)
     return result
 
 
@@ -607,17 +624,20 @@ def gaussian_parameters(fwhm_mm=3.5, truncate_sigma=4.0):
     return sigma, float(sigma * truncate_sigma)
 
 
-def gaussian_processing(fwhm_mm=3.5, truncate_sigma=4.0, pair_policy='consecutive'):
+def gaussian_processing(fwhm_mm=3.5, truncate_sigma=4.0, pair_policy='consecutive', white_matter_policy='exclude'):
     """Short Gaussian ID for 4-sigma/consecutive; explicit ID for other policies."""
     gaussian_parameters(fwhm_mm, truncate_sigma)
+    if white_matter_policy not in ('exclude', 'majority50'):
+        raise ValueError('Unknown white_matter_policy')
+    suffix = 'wm50' if white_matter_policy == 'majority50' else ''
     if pair_policy not in ('consecutive', 'all'):
         raise ValueError(f'Unknown pair_policy: {pair_policy!r}')
     def token(value):
         return format(float(value), '.12g').replace('.', 'p').replace('-', 'm').replace('+', '')
     if float(truncate_sigma) == 4.0 and pair_policy == 'consecutive':
-        return f'gauss{token(fwhm_mm)}mm'
+        return f'gauss{token(fwhm_mm)}mm' + suffix
     return (f'gaussfwhm{token(fwhm_mm)}mmtrunc{token(truncate_sigma)}sigma'
-            + ('adjacent' if pair_policy == 'consecutive' else 'allpairs'))
+            + ('adjacent' if pair_policy == 'consecutive' else 'allpairs') + suffix)
 
 
 def _prepare_gaussian_pairs(elec_tsv, bids_root, subject, units, pair_policy):
@@ -699,13 +719,14 @@ def _gaussian_samples(xyz_mm, atlas_img, atlas_data, fwhm_mm, truncate_sigma):
 
 
 def _assign_gaussian(elec_tsv, atlas_img, atlas_data, id_to_name, atlas_to_gross,
-                     fwhm_mm=3.5, truncate_sigma=4.0, units='m'):
+                     fwhm_mm=3.5, truncate_sigma=4.0, units='m', white_matter_policy='exclude'):
     sigma, radius = gaussian_parameters(fwhm_mm, truncate_sigma)
     records = []
     for _, row in elec_tsv.iterrows():
         xyz = _to_mm(row[['x', 'y', 'z']].to_numpy(float), units)
         labels, weights, outside = _gaussian_samples(xyz, atlas_img, atlas_data, fwhm_mm, truncate_sigma)
-        result = _sphere_gross_vote(labels, id_to_name, atlas_to_gross, weights=weights)
+        result = _sphere_gross_vote(labels, id_to_name, atlas_to_gross, weights=weights,
+                                    white_matter_policy=white_matter_policy)
         ijk = np.rint(tkr_ras_to_voxel(xyz, atlas_img)).astype(int)
         center_id = int(atlas_data[tuple(ijk)]) if ((ijk >= 0) & (ijk < atlas_data.shape)).all() else 0
         result.update(center=id_to_name.get(center_id, str(center_id)), fwhm_mm=float(fwhm_mm),
@@ -717,7 +738,8 @@ def _assign_gaussian(elec_tsv, atlas_img, atlas_data, id_to_name, atlas_to_gross
         records.append(result)
     # Keep the schema for subjects with no retained pairs.
     if not records:
-        dummy = _sphere_gross_vote(np.array([0]), id_to_name, atlas_to_gross, weights=np.array([1.]))
+        dummy = _sphere_gross_vote(np.array([0]), id_to_name, atlas_to_gross, weights=np.array([1.]),
+                                   white_matter_policy=white_matter_policy)
         for column in list(dummy)+['center','fwhm_mm','sigma_mm','truncate_sigma','truncation_radius_mm',
                                     'outside_atlas_fraction','mix','coordinate_units','coordinate_frame',
                                     'sampling','normalization']:
@@ -778,6 +800,7 @@ def main(
     pair_policy: str = 'consecutive',
     output_root: str = None,
     contact_method: str = 'gaussian',
+    white_matter_policy: str = 'exclude',
     **kwargs
 ):
 
@@ -818,7 +841,11 @@ def main(
         raise ValueError(
             f"Unknown roi_method: {roi_method!r}; expected center, sphere, gaussian or strict"
         )
-    processing = (gaussian_processing(fwhm_mm, truncate_sigma, pair_policy)
+    if white_matter_policy not in ('exclude', 'majority50'):
+        raise ValueError('Unknown white_matter_policy')
+    if roi_method != 'gaussian' and white_matter_policy != 'exclude':
+        raise ValueError('WM majority policy is only available for midpoint Gaussian')
+    processing = (gaussian_processing(fwhm_mm, truncate_sigma, pair_policy, white_matter_policy)
                   if roi_method == 'gaussian' else
                   'center' if roi_method == 'center' else f'{radius_mm:g}mm')
     if roi_method == 'strict':
@@ -932,7 +959,7 @@ def main(
             elec_tsv[['x', 'y', 'z']] = _to_mm(elec_tsv[['x', 'y', 'z']].to_numpy(float), units)/1000
         elec_tsv = _assign_gaussian(
             elec_tsv, atlas_img, atlas_data, id_to_name, atlas_to_gross,
-            fwhm_mm, truncate_sigma, units='m')
+            fwhm_mm, truncate_sigma, units='m', white_matter_policy=white_matter_policy)
     elif roi_method == 'center':
         elec_tsv = _assign_center(
             elec_tsv, subject, bids_root, ref,
@@ -1008,7 +1035,11 @@ def main(
         if excluded is not None:
             excluded.to_csv(excluded_path, sep='\t', index=False)
         sigma, radius = gaussian_parameters(fwhm_mm, truncate_sigma)
-        metadata = dict(assignment_method=GAUSSIAN_ASSIGNMENT_METHOD,
+        metadata = dict(assignment_method=(GAUSSIAN_WM_MAJORITY_METHOD if white_matter_policy == 'majority50'
+                                           else GAUSSIAN_ASSIGNMENT_METHOD),
+                        white_matter_policy=white_matter_policy,
+                        white_matter_threshold=0.5 if white_matter_policy == 'majority50' else None,
+                        white_matter_comparison='strictly_greater' if white_matter_policy == 'majority50' else None,
                         mapping_version=ROI_MAPPING_VERSION, processing=processing,
                         subject=subject, reference=ref, fwhm_mm=fwhm_mm, sigma_mm=sigma,
                         truncate_sigma=truncate_sigma, truncation_radius_mm=radius,
@@ -1068,5 +1099,7 @@ if __name__ == "__main__":
     parser.add_argument("--subject", type=str, default='D0027',
                         help="BIDS subject ID, e.g. 'D0019'.")
 
+    parser.add_argument('--white_matter_policy', choices=['exclude', 'majority50'], default='exclude',
+                        help='Gaussian WM gate: >50% becomes WM; otherwise WM never competes.')
     _args = parser.parse_args()
     main(**vars(_args))
