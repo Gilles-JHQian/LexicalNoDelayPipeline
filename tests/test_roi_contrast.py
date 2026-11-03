@@ -146,3 +146,51 @@ def test_direct_fisher_balanced_coverage_scale_ties_and_fixed_invalidity():
     assert empty['reason'] == 'insufficient_coverage' and np.isnan(empty['statistic'])
     with pytest.raises(ValueError, match='Fisher weighting'):
         combine_roi(p, subjects, fisher_weighting='direct_typo')
+
+
+@pytest.mark.parametrize('direction,sign', [('NwWd', 1), ('WdNw', -1)])
+def test_sum_t_cancellation_direction_and_common_adapter(direction, sign):
+    from lexical_pipeline.stats.roi_contrast import combine_statistics
+    t = np.array([[8., -6., 1.], [3., -2., 0.], [-4., 5., 1.], [2., -3., 0.]])
+    p = directional_ranks(t)[direction]
+    kw = dict(min_subjects=2, min_electrodes=3, fisher_weighting='electrode_equal')
+    actual = combine_statistics(p, ['a','a','b'], methods=['method1','method3','sum_t'],
+                                signed_t=t, direction=direction, **kw)
+    legacy = combine_roi(p, ['a','a','b'], **kw)
+    for method in legacy:
+        for key in legacy[method]: np.testing.assert_equal(actual[method][key], legacy[method][key])
+    expected = sign*np.array([3.,1.,2.,-1.])
+    np.testing.assert_equal(actual['sum_t']['null'], expected[1:])
+    assert actual['sum_t']['statistic'] == expected[0]
+    assert actual['sum_t']['p_raw'] == (1+sum(expected[1:]>=expected[0]))/4
+    np.testing.assert_equal(actual['sum_t']['subject_statistic'],sign*np.array([2.,1.]))
+    order = [2, 0, 3, 1]
+    reordered = combine_statistics(p[order], ['a','a','b'], methods=['sum_t'],
+                                   signed_t=t[order], direction=direction, **kw)['sum_t']
+    np.testing.assert_equal(np.r_[reordered['statistic'], reordered['null']], expected[order])
+
+
+@pytest.mark.parametrize('value', [np.nan, np.inf, -np.inf])
+def test_sum_t_fixed_nonfinite_members(value):
+    from lexical_pipeline.stats.roi_contrast import combine_statistics
+    t = np.ones((4, 3)); t[2, 1] = value
+    result = combine_statistics(directional_ranks(t)['NwWd'], ['a','a','b'],
+                                signed_t=t, methods=['sum_t'], min_subjects=2,
+                                min_electrodes=3)['sum_t']
+    assert result['reason'] == 'nonfinite_signed_t' and np.isnan(result['p_raw'])
+    assert result['n_electrodes'] == 3 and result['invalid_electrodes'] == 1
+
+
+def test_sum_t_empty_ties_extreme_and_selection_validation():
+    from lexical_pipeline.stats.roi_contrast import combine_statistics, validate_methods
+    def calc(t, subjects, **kw):
+        return combine_statistics(directional_ranks(t)['NwWd'], subjects,
+                                  signed_t=t, methods=['sum_t'], **kw)['sum_t']
+    assert calc(np.empty((4,0)), [])['reason'] == 'insufficient_coverage'
+    assert calc(np.zeros((4,10)), np.repeat(range(5),2))['p_raw'] == 1
+    t = np.full((4,10), 1e308)
+    assert calc(t, np.repeat(range(5),2))['reason'] == 'nonfinite_combined_statistic'
+    t = np.full((4,10), 1e100)
+    assert calc(t, np.repeat(range(5),2))['status'] == 'ok'  # no arbitrary clipping
+    for methods in [[], ['sum_t','sum_t'], ['abs_t'], 'sum_t']:
+        with pytest.raises(ValueError): validate_methods(methods)
