@@ -1,3 +1,13 @@
+## 2026-11-03 — Fixed continuous-W combination (JIA-227)
+
+`fixed_member_weights` freezes direct_W (column-normalized W) or subject_equal_W
+coefficients and reports electrode/subject weight concentration. `combine_weighted_statistics`
+reuses the existing method evidence, coverage, invalidity and conservative empirical
+tail. Zero-weight members are excluded before NaN arithmetic; positive-weight
+members never change per permutation. All-zero support is explicit; negative,
+nonfinite or overflowing weights fail closed. No W fitting or label-invariance
+claim is made here. Legacy ROI calls remain unchanged.
+
 ## 2026-11-03 — Shared statistic adapters and signed Welch sum (JIA-227)
 
 `combine_statistics` selects method1, method3 and/or `sum_t`, preserving legacy

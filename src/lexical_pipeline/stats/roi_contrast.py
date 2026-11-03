@@ -100,18 +100,23 @@ def combine_roi(pvalues, subjects, *, threshold=.05, min_subjects=5,
 
 
 def _combine_evidence(evidence, subjects, *, weighting, min_subjects,
-                      min_electrodes, invalid, invalid_reason, raw_count):
+                      min_electrodes, invalid, invalid_reason, raw_count, member_weights=None):
     """Fixed-member aggregation and one shared conservative permutation tail."""
     groups = np.unique(subjects)
     reason = (invalid_reason if invalid.any() else 'insufficient_coverage'
               if len(groups) < min_subjects or evidence.shape[1] < min_electrodes else '')
     with np.errstate(over='ignore', invalid='ignore'):
-        by_subject = (np.column_stack([evidence[:, subjects == s].mean(axis=1) for s in groups])
-                      if len(groups) else np.empty((len(evidence), 0)))
-        combined = by_subject.mean(axis=1) if len(groups) else np.full(len(evidence), np.nan)
-        if weighting == 'electrode_equal' and len(groups):
-            by_subject = np.column_stack([evidence[:, subjects == s].sum(axis=1) for s in groups])
-            combined = evidence.sum(axis=1)
+        if member_weights is not None and len(groups):
+            weighted = evidence * member_weights[None, :]
+            by_subject = np.column_stack([weighted[:, subjects == s].sum(axis=1) for s in groups])
+            combined = weighted.sum(axis=1)
+        else:
+            by_subject = (np.column_stack([evidence[:, subjects == s].mean(axis=1) for s in groups])
+                          if len(groups) else np.empty((len(evidence), 0)))
+            combined = by_subject.mean(axis=1) if len(groups) else np.full(len(evidence), np.nan)
+            if weighting == 'electrode_equal' and len(groups):
+                by_subject = np.column_stack([evidence[:, subjects == s].sum(axis=1) for s in groups])
+                combined = evidence.sum(axis=1)
     if not reason and not np.isfinite(combined).all():
         reason = 'nonfinite_combined_statistic'
     draws, observed = combined[1:], combined[0]
@@ -162,3 +167,80 @@ def combine_statistics(pvalues, subjects, *, methods=('method1', 'method3'),
             invalid=~np.isfinite(t).all(axis=0), invalid_reason='nonfinite_signed_t',
             raw_count=int(np.sum(p[0] < kwargs.get('threshold', .05))))
     return {m: result[m] for m in methods}
+
+
+def fixed_member_weights(weights, subjects, *, weighting='direct_W'):
+    """Freeze nonnegative loadings once; no normalization per permutation.
+
+    Returns full-axis coefficients (zeros retained) and concentration diagnostics.
+    n_eff is Kish weight concentration, NOT an independent effective sample size.
+    Invalid/overflowing input is rejected before inference; zero support is explicit.
+    """
+    w, subjects = np.asarray(weights, dtype=float), np.asarray(subjects)
+    if (w.ndim != 1 or subjects.shape != w.shape or not np.isfinite(w).all()
+            or (w < 0).any() or weighting not in ('direct_W', 'subject_equal_W')):
+        raise ValueError('Require finite nonnegative member weights, subjects and known weighting')
+    positive = w > 0
+    groups = np.unique(subjects[positive])
+    with np.errstate(over='ignore'):
+        total = w.sum()
+        subject_totals = np.array([w[subjects == s].sum() for s in groups])
+    if not np.isfinite(total): raise ValueError('Nonfinite total member weight')
+    a = np.zeros_like(w)
+    if total > 0:
+        if weighting == 'direct_W': a = w / total
+        else:
+            for s, amount in zip(groups, subject_totals):
+                a[subjects == s] = w[subjects == s] / amount / len(groups)
+    shares = np.array([a[subjects == s].sum() for s in groups])
+    raw_shares = subject_totals / total if total else np.empty(0)
+    return dict(weights=a, positive=positive, subject_ids=groups,
+                subject_weight=shares, subject_raw_weight=subject_totals,
+                subject_raw_share=raw_shares, sum_w=float(total),
+                n_subjects=len(groups), n_electrodes=int(positive.sum()),
+                n_eff_electrodes=float(1/np.square(a).sum()) if total else np.nan,
+                n_eff_subjects=float(1/np.square(shares).sum()) if total else np.nan,
+                max_electrode_share=float(a.max()) if total else np.nan,
+                max_subject_share=float(shares.max()) if total else np.nan)
+
+
+def combine_weighted_statistics(pvalues, subjects, weights, *, weighting='direct_W',
+                                methods=('method3',), signed_t=None, direction='NwWd',
+                                threshold=.05, min_subjects=5, min_electrodes=10):
+    """Fixed continuous-W NPC using the existing evidence and empirical-tail rules.
+
+    Zero weights are excluded BEFORE any multiplication or missingness check.
+    Positive members with an invalid partial test on any row invalidate the unit.
+    Subject statistics are additive contributions to the normalized total.
+    W is supplied independently of these p/t values; callers audit or explicitly
+    declare the assumption of its invariance to the allowed label permutations.
+    """
+    p, subjects = np.asarray(pvalues, dtype=float), np.asarray(subjects)
+    plan = fixed_member_weights(weights, subjects, weighting=weighting)
+    if p.ndim != 2 or p.shape[1] != len(plan['weights']):
+        raise ValueError('Weight axis must match partial-test columns')
+    keep = plan['positive']
+    t = None if signed_t is None else np.asarray(signed_t, dtype=float)
+    if t is not None and t.shape != p.shape: raise ValueError('signed_t shape mismatch')
+    t = None if t is None else t[:, keep]
+    p, subjects = p[:, keep], subjects[keep]
+    # Reuse shape, thresholds, p bounds and method-specific validation.
+    validated = combine_statistics(p, subjects, methods=methods, signed_t=t,
+        direction=direction, threshold=threshold, min_subjects=min_subjects,
+        min_electrodes=min_electrodes)
+    results = {}
+    for method in validated:
+        if method == 'sum_t':
+            evidence = t if direction == 'NwWd' else -t
+            invalid, reason = ~np.isfinite(t).all(axis=0), 'nonfinite_signed_t'
+        else:
+            evidence = (np.where(np.isnan(p), np.nan, (p < threshold).astype(float))
+                        if method == 'method1' else -2*np.log(p))
+            invalid, reason = np.isnan(p).any(axis=0), 'invalid_partial_test'
+        result = _combine_evidence(evidence, subjects, weighting='electrode_equal',
+            member_weights=plan['weights'][keep], min_subjects=min_subjects,
+            min_electrodes=min_electrodes, invalid=invalid, invalid_reason=reason,
+            raw_count=int(np.sum(p[0] < threshold)))
+        if not keep.any(): result.update(reason='zero_weight_support', status='not_testable', p_raw=np.nan)
+        results[method] = result
+    return results
