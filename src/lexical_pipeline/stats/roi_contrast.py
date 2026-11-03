@@ -88,25 +88,77 @@ def combine_roi(pvalues, subjects, *, threshold=.05, min_subjects=5,
         raise ValueError('Invalid ROI shape or thresholds')
     if np.any(np.isinf(p) | ((p <= 0) & ~np.isnan(p)) | (p > 1)):
         raise ValueError('Partial p-values must be in (0, 1] or NaN')
-    groups = np.unique(subjects)
-    reason = ('invalid_partial_test' if np.isnan(p).any() else
-              'insufficient_coverage' if len(groups) < min_subjects or p.shape[1] < min_electrodes else '')
     result = {}
     for method in ('method1', 'method3'):
         evidence = np.where(np.isnan(p), np.nan, (p < threshold).astype(float)) if method == 'method1' else -2 * np.log(p)
+        result[method] = _combine_evidence(
+            evidence, subjects, weighting=fisher_weighting if method == 'method3' else 'subject_equal',
+            min_subjects=min_subjects, min_electrodes=min_electrodes,
+            invalid=np.isnan(p).any(axis=0), invalid_reason='invalid_partial_test',
+            raw_count=int(np.sum(p[0] < threshold)))
+    return result
+
+
+def _combine_evidence(evidence, subjects, *, weighting, min_subjects,
+                      min_electrodes, invalid, invalid_reason, raw_count):
+    """Fixed-member aggregation and one shared conservative permutation tail."""
+    groups = np.unique(subjects)
+    reason = (invalid_reason if invalid.any() else 'insufficient_coverage'
+              if len(groups) < min_subjects or evidence.shape[1] < min_electrodes else '')
+    with np.errstate(over='ignore', invalid='ignore'):
         by_subject = (np.column_stack([evidence[:, subjects == s].mean(axis=1) for s in groups])
-                      if len(groups) else np.empty((len(p), 0)))
-        combined = by_subject.mean(axis=1) if len(groups) else np.full(len(p), np.nan)
-        if method == 'method3' and fisher_weighting == 'electrode_equal' and len(groups):
+                      if len(groups) else np.empty((len(evidence), 0)))
+        combined = by_subject.mean(axis=1) if len(groups) else np.full(len(evidence), np.nan)
+        if weighting == 'electrode_equal' and len(groups):
             by_subject = np.column_stack([evidence[:, subjects == s].sum(axis=1) for s in groups])
             combined = evidence.sum(axis=1)
-        draws, observed = combined[1:], combined[0]
-        outer = float((1 + np.sum((draws >= observed) | np.isclose(draws, observed, rtol=1e-12, atol=0))) / len(p)) if not reason else np.nan
-        result[method] = dict(statistic=observed, p_raw=outer, null=draws,
-                              subject_ids=groups, subject_statistic=by_subject[0],
-                              n_subjects=len(groups), n_electrodes=p.shape[1],
-                              n_perm=len(p) - 1, status='not_testable' if reason else 'ok',
-                              reason=reason,
-                              raw_count=int(np.sum(p[0] < threshold)),
-                              invalid_electrodes=int(np.isnan(p).any(axis=0).sum()))
-    return result
+    if not reason and not np.isfinite(combined).all():
+        reason = 'nonfinite_combined_statistic'
+    draws, observed = combined[1:], combined[0]
+    outer = float((1 + np.sum((draws >= observed) | np.isclose(draws, observed, rtol=1e-12, atol=0))) / len(evidence)) if not reason else np.nan
+    return dict(statistic=observed, p_raw=outer, null=draws,
+                subject_ids=groups, subject_statistic=by_subject[0],
+                n_subjects=len(groups), n_electrodes=evidence.shape[1],
+                n_perm=len(evidence) - 1, status='not_testable' if reason else 'ok',
+                reason=reason, raw_count=raw_count, invalid_electrodes=int(invalid.sum()))
+
+
+METHODS = ('method1', 'method3', 'sum_t')
+
+
+def validate_methods(methods):
+    """Explicit selection, without cross-method multiplicity or winner selection."""
+    if (not isinstance(methods, (list, tuple)) or not methods
+            or len(set(methods)) != len(methods) or not set(methods) <= set(METHODS)):
+        raise ValueError('Require a nonempty unique list of supported ROI methods')
+    return tuple(methods)
+
+
+def combine_statistics(pvalues, subjects, *, methods=('method1', 'method3'),
+                       signed_t=None, direction='NwWd', **kwargs):
+    """Adapt fixed evidence to the common ROI aggregation/tail contract.
+
+    sum_t is the DIRECT signed Welch sum: +t for NwWd, -t for WdNw.
+    Signs cancel; no absolute value, clipping, rank conversion or p preselection.
+    Any nonfinite member in any assignment invalidates the entire sum_t ROI,
+    retaining all members and draws. Fisher still accepts infinite t via ranks.
+    raw_count is a p<.05 diagnostic only, never a sum_t selection rule.
+    """
+    methods = validate_methods(methods)
+    if direction not in ('NwWd', 'WdNw'):
+        raise ValueError('Unknown direction')
+    # Validate the common p/subject/coverage contract using the legacy adapter.
+    legacy = combine_roi(pvalues, subjects, **kwargs)
+    result = {m: legacy[m] for m in methods if m != 'sum_t'}
+    if 'sum_t' in methods:
+        t = np.asarray(signed_t, dtype=float)
+        p = np.asarray(pvalues, dtype=float)
+        if t.shape != p.shape:
+            raise ValueError('signed_t must match assignment rows and fixed members')
+        result['sum_t'] = _combine_evidence(
+            t if direction == 'NwWd' else -t, np.asarray(subjects),
+            weighting='electrode_equal', min_subjects=kwargs.get('min_subjects', 5),
+            min_electrodes=kwargs.get('min_electrodes', 10),
+            invalid=~np.isfinite(t).all(axis=0), invalid_reason='nonfinite_signed_t',
+            raw_count=int(np.sum(p[0] < kwargs.get('threshold', .05))))
+    return {m: result[m] for m in methods}

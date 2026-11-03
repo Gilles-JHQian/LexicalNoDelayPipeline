@@ -4,6 +4,7 @@ This module validates identity/layout only. Numerical inference stays in
 roi_contrast/window_mean; source acceptance and output ownership stay in drivers.
 """
 from itertools import product
+from .roi_contrast import validate_methods
 
 SCHEMA = 'directional-roi-v1'
 HEMISPHERE_SCHEMA = 'directional-roi-hemispheres-v1'
@@ -19,6 +20,7 @@ def validate_config(config, *, hemispheres=False):
         raise ValueError('Common ROI schema requires explicit dataset identity')
     if config.get('fisher_weighting', 'subject_equal') not in ('subject_equal', 'electrode_equal'):
         raise ValueError('Unknown Fisher weighting')
+    validate_methods(config.get('methods', ['method1', 'method3']))
     tokens, labels = config['canonical']['tokens'], config['canonical']['labels']
     if (not tokens or len(tokens) != len(set(tokens)) or len(tokens) != len(labels)
             or set(labels) != {'Word', 'Nonword'}):
@@ -47,7 +49,7 @@ def expected_artifacts(config, *, hemispheres=False):
         paths += [f'cache/{i:03d}/complete.json' for i in range(len(config['groups']))]
         paths += [f'cache/{i:03d}/{window}.npz'
                   for i in range(len(config['groups'])) for window in config['windows']]
-    for method in ['method1', 'method3']:
+    for method in config.get('methods', ['method1', 'method3']):
         paths += [f'{method}/meta/{name}.csv' for name in ['roi_p_raw', 'roi_bh']]
     for reference, task, window in product(config['references'], config['tasks'], config['windows']):
         stem = f'null/ref-{reference}_task-{task}_window-{window}'

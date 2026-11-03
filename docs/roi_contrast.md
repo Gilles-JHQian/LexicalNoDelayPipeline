@@ -1,3 +1,12 @@
+## 2026-11-03 — Shared statistic adapters and signed Welch sum (JIA-227)
+
+`combine_statistics` selects method1, method3 and/or `sum_t`, preserving legacy
+`combine_roi` defaults. All share fixed-member aggregation, coverage and empirical
+tails; sum_t directly sums +t (NwWd) or -t (WdNw), including cancellation.
+Any nonfinite member on any row invalidates the whole sum_t ROI; aggregation
+overflow also fails closed. No clipping or changing members per permutation.
+Artifact methods are explicit, with historical method1/method3 fallback.
+
 # Synchronized directional ROI contrasts (JIA-227)
 
 `stats.window_mean.assigned_welch(values, assignments)` is the public explicit

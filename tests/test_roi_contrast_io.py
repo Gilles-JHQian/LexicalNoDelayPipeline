@@ -45,3 +45,12 @@ def test_frozen_schemas_remain_readable_without_rewriting(prefix):
     cfg['schema'] = prefix+'directional-roi-v1'
     del cfg['dataset']
     assert validate_config(cfg) is cfg
+
+
+def test_selected_statistics_artifact_contract():
+    cfg = config('UP',['D0100'],['bipolar'])
+    cfg['methods'] = ['method3', 'sum_t']
+    paths = expected_artifacts(cfg)
+    assert 'sum_t/meta/roi_bh.csv' in paths and 'method1/meta/roi_bh.csv' not in paths
+    cfg['methods'] = ['bad']
+    with pytest.raises(ValueError): validate_config(cfg)
