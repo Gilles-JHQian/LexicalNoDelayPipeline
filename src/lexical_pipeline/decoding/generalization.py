@@ -153,6 +153,7 @@ def direct_cross_domain_generalized_multi_target_scores(
     n_permutations=200, n_jobs=-1, random_state=42, source_id="source",
     window=.2, step=.1, fs=128, train_duration=None,
     cluster_forming_p=.05, cluster_alpha=.05,
+    evaluation="generalized", pattern_callback=None,
 ):
     """Decode a mapping of named GeneralizationTarget objects with shared fits.
 
@@ -167,6 +168,12 @@ def direct_cross_domain_generalized_multi_target_scores(
     Only target selection uses task-specific seeds. Calls must use the same
     source_id/target keys for exact single-target versus multi-target replay.
     """
+    # A callback receives only the observed fitted source model and its training
+    # window. No pattern arrays or extraction are performed by default.
+    if evaluation not in ("generalized", "resolved", "windowed"):
+        raise ValueError("Unknown evaluation mode")
+    if pattern_callback is not None and not callable(pattern_callback):
+        raise ValueError("pattern_callback must be callable or None")
     start = perf_counter()
     if (not np.isfinite([fs, window, step]).all()
             or min(fs, window, step) <= 0 or n_jobs == 0):
@@ -193,8 +200,12 @@ def direct_cross_domain_generalized_multi_target_scores(
         raise ValueError("At least one source fold and target are required")
     if any(not isinstance(k, str) or not k for k in targets):
         raise ValueError("Targets must have nonempty stable string names")
-    train_ends, train_time = window_grid(len(X1[0, 0]), fs, window, step, train_duration)
-    width = int(window * fs)
+    if evaluation == "windowed":
+        train_ends = np.array([X1.shape[-1]])
+        train_time = train_ends / fs
+    else:
+        train_ends, train_time = window_grid(len(X1[0, 0]), fs, window, step, train_duration)
+    width = X1.shape[-1] if evaluation == "windowed" else int(window * fs)
     n_folds = len(splits)
     results, domains, grids = {}, {}, {}
     for name, target in targets.items():
@@ -209,7 +220,15 @@ def direct_cross_domain_generalized_multi_target_scores(
                 raise ValueError(f"{name}: source-heldout requires identical ordered source data")
         elif X is X1 or np.shares_memory(X, X1):
             raise ValueError(f"{name}: source data must use source-heldout sampling")
-        ends, times = window_grid(X.shape[-1], fs, window, step, target.duration)
+        if evaluation == "windowed":
+            if X.shape[-1] != X1.shape[-1]:
+                raise ValueError(f"{name}: whole-window sample count differs from source")
+            ends, times = train_ends.copy(), train_time.copy()
+        else:
+            ends, times = window_grid(X.shape[-1], fs, window, step, target.duration)
+        if evaluation == "resolved" and not np.array_equal(ends, train_ends):
+            raise ValueError(f"{name}: resolved decoding requires identical time grids")
+        n_test_windows = len(ends) if evaluation == "generalized" else 1
         grids[name], domains[name] = ends, (X, y)
         if target.test_indices is not None and len(target.test_indices) != n_folds:
             raise ValueError(f"{name}: replay indices must provide every source fold")
@@ -231,8 +250,8 @@ def direct_cross_domain_generalized_multi_target_scores(
         actual = np.array([len(idx) for idx in indices])
         requested = np.array([len(te) for _, te in splits])
         results[name] = {
-            "scores": np.full((len(train_ends), len(ends), n_folds), np.nan),
-            "baseline": np.full((len(train_ends), len(ends), n_permutations, n_folds), np.nan),
+            "scores": np.full((len(train_ends), n_test_windows, n_folds), np.nan),
+            "baseline": np.full((len(train_ends), n_test_windows, n_permutations, n_folds), np.nan),
             "test_time": times, "test_indices": indices,
             "test_seeds": np.array(seeds, dtype=np.uint32),
             "requested_counts": requested, "actual_counts": actual,
@@ -246,6 +265,13 @@ def direct_cross_domain_generalized_multi_target_scores(
     timings = dict(source_preparation=0., target_preparation=0., fit=0., score=0., cluster=0.)
     nonconverged = np.zeros((len(train_ends), n_permutations, n_folds), bool)
     permutation_seeds = np.empty((n_folds, n_permutations), dtype=np.int64)
+    patterns = [] if pattern_callback is not None else None
+
+    def test_windows(name, ti):
+        if evaluation == "generalized":
+            return enumerate(grids[name])
+        return [(0, grids[name][ti])]
+
     scorer = get_scorer(scoring)
     for fold, (tr, te) in enumerate(splits):
         tick = perf_counter()
@@ -266,19 +292,28 @@ def direct_cross_domain_generalized_multi_target_scores(
         permutation_seeds[fold] = seeds
         estimator = clone(cross_decoder.estimator)
 
+        fold_patterns = [] if patterns is not None else None
         # Observed fits and scores.
         for ti, end in enumerate(train_ends):
             train = source_train[..., end - width:end]
             tick = perf_counter()
             fit_checked(estimator, train, source_y)
+            if patterns is not None:
+                pattern = np.asarray(pattern_callback(estimator, train)).copy()
+                if not pattern.size or not np.isfinite(pattern).all():
+                    raise ValueError("Invalid observed source pattern")
+                fold_patterns.append(pattern)
             timings["fit"] += perf_counter() - tick
             tick = perf_counter()
             for name, (test, test_y) in prepared.items():
                 out = results[name]
-                for tj, test_end in enumerate(grids[name]):
+                for tj, test_end in test_windows(name, ti):
                     x = test[..., test_end - width:test_end]
                     out["scores"][ti, tj, fold] = scorer(estimator, x, test_y)
             timings["score"] += perf_counter() - tick
+
+        if patterns is not None:
+            patterns.append(np.stack(fold_patterns))
 
         # Class-wise imputation depends on labels. Each null draw therefore
         # rebuilds the raw training fold using its shuffled labels, once per
@@ -290,7 +325,7 @@ def direct_cross_domain_generalized_multi_target_scores(
             classwise_feature_mixup(shuffled_train, shuffled)
             flags = np.zeros(len(train_ends), dtype=bool)
             scores = {
-                name: np.full((len(train_ends), len(grids[name])), np.nan)
+                name: np.full((len(train_ends), len(grids[name]) if evaluation == "generalized" else 1), np.nan)
                 for name in prepared
             }
             for ti, end in enumerate(train_ends):
@@ -303,7 +338,7 @@ def direct_cross_domain_generalized_multi_target_scores(
                     getattr(fitted, "lexical_pipeline_nonconverged_", False)
                 )
                 for name, (test, test_y) in prepared.items():
-                    for tj, test_end in enumerate(grids[name]):
+                    for tj, test_end in test_windows(name, ti):
                         x = test[..., test_end - width:test_end]
                         scores[name][ti, tj] = scorer(fitted, x, test_y)
             return scores, flags
@@ -320,8 +355,16 @@ def direct_cross_domain_generalized_multi_target_scores(
         del fitted_null
     tick = perf_counter()
     for out in results.values():
-        out["p_values"] = generalization_cluster_pvalues(
-            out["scores"], out["baseline"], cluster_forming_p)
+        if evaluation != "generalized":
+            out["scores"] = out["scores"][:, 0, :]
+            out["baseline"] = out["baseline"][:, 0, :, :]
+        if evaluation == "windowed":
+            observed = out["scores"].mean(axis=-1)
+            null = out["baseline"].mean(axis=-1)
+            out["p_values"] = (1 + np.sum(null >= observed[:, None], axis=-1)) / (n_permutations + 1)
+        else:
+            out["p_values"] = generalization_cluster_pvalues(
+                out["scores"], out["baseline"], cluster_forming_p)
     timings["cluster"] = perf_counter() - tick
     timings["total"] = perf_counter() - start
     return {
@@ -330,5 +373,28 @@ def direct_cross_domain_generalized_multi_target_scores(
         "perm_nonconverged": nonconverged, "sampling_version": SAMPLING_VERSION,
         "fit_counts": {"observed": n_folds * len(train_ends),
                        "permutation": int(nonconverged.size)},
-        "timings": timings,
+        "timings": timings, "evaluation": evaluation,
+        # (window, fold, ...pattern axes); source-only, no pattern inference.
+        "patterns": None if patterns is None else np.stack(patterns, axis=1),
     }
+
+
+def direct_cross_domain_resolved_multi_target_scores(*args, **kwargs):
+    """Same-time cross-task scores (time, fold), null (time, permutation, fold).
+
+    Source and target origins/sampling rates must match (checked by drivers).
+    Retains shared folds, imputation, fitted models and target sampling from the
+    generalized engine. One-dimensional cluster correction per target curve.
+    """
+    return direct_cross_domain_generalized_multi_target_scores(
+        *args, evaluation="resolved", **kwargs)
+
+
+def direct_cross_domain_windowed_multi_target_scores(*args, **kwargs):
+    """One whole pre-cropped window; preserves channel x sample features.
+
+    No temporal averaging. Empirical one-sided p-value for this target/window;
+    no correction across windows, tasks or ROIs. A caller owns named bounds.
+    """
+    return direct_cross_domain_generalized_multi_target_scores(
+        *args, evaluation="windowed", **kwargs)

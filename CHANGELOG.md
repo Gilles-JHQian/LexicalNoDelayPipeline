@@ -1,3 +1,14 @@
+## 2026-11-04 — Cross-task resolved and whole-window modes (JIA-268)
+
+The existing shared multi-target engine accepts evaluation=resolved/windowed.
+Resolved scores only identical relative windows with 1D per-target cluster-mass
+inference; windowed fits all cropped channel x sample features with an empirical
+one-sided tail. Both retain source-only preprocessing, independent target draws,
+permutation-local imputation and full nulls. Optional observed source pattern
+callback defaults to None; no pattern inference is implied. Drivers must check
+absolute origins, channel identity and named-window support. Legacy generalized
+defaults are unchanged. See docs/cross_task_decoding.md.
+
 ## 2026-11-03 — Fixed continuous-W combination (JIA-227)
 
 `fixed_member_weights` freezes direct_W (column-normalized W) or subject_equal_W
