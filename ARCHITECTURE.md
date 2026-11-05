@@ -954,6 +954,17 @@ perception vs production of one electrode group) — **no CCA alignment**.
 
 ### `generalization.py` — shared multi-target temporal generalization (JIA-144)
 
+JIA-268 (2026-11-05): optional `row-aligned` targets supply unique stable
+`row_ids`, with source IDs passed as `source_row_ids`. Every available source
+held-out identity is matched first; missing rows use unused same-class target
+rows, then other classes only on shortage, capped at target size. Matching
+validates class agreement and survives target reorder/deletion. Per-fold
+matched/same-class/other-class fallback counts accompany saved indices. The
+policy is `row-aligned-fallback-v1`; historical independent behavior is unchanged.
+IDs refer to stimuli/occurrences across independent recordings, not identical
+real trials or unseen tokens. `window_grid` retains rounded requested time
+nodes: a .02 s step at 128 Hz alternates 2/3 samples, not a fixed truncated 2.
+
 `direct_cross_domain_generalized_multi_target_scores(X1, y1, targets, cv,
 cross_decoder, ...)` accepts a mapping of stable task names to
 `GeneralizationTarget(X, y, sampling, duration, test_indices)`. Source folds use

@@ -1,3 +1,13 @@
+## 2026-11-05 — Prefer matching held-out row identities for cross targets (JIA-268)
+
+- Branch `feat/jia268-sdr1-aligned-resolved`: add opt-in `row-aligned` target
+  sampling, preserving all available held-out stimulus/occurrence identities
+  before seeded same-class/random fallback without replacement. Reject duplicate
+  IDs and conflicting labels; expose matching/fallback audit counts.
+- Preserve independent/diagonal defaults and observed/null fitting. Requires
+  downstream callers to retain row IDs through preparation and save audit fields.
+  No change to historical results. See `ARCHITECTURE.md` generalization API.
+
 ## 2026-11-04 — Cross-task resolved and whole-window modes (JIA-268)
 
 The existing shared multi-target engine accepts evaluation=resolved/windowed.

@@ -20,6 +20,7 @@ from .patterns import fit_checked
 
 
 SAMPLING_VERSION = "independent-stratified-v1"
+ALIGNED_SAMPLING_VERSION = "row-aligned-fallback-v1"
 
 
 @dataclass
@@ -28,6 +29,9 @@ class GeneralizationTarget:
 
     ``source-heldout`` requires the same ordered data and labels as the source.
     ``independent`` asserts disjoint real trials, not disjoint stimulus words.
+    ``row-aligned`` also asserts independent recordings, matching ``row_ids``
+    to source held-out identities before same-class/random fallback. It needs
+    the engine's ``source_row_ids`` and is not token-heldout generalization.
     Optional ``test_indices`` supplies one index vector per source fold for
     replay; source-heldout overrides must equal the source held-out indices.
     ``duration`` is measured from array sample zero, in seconds.
@@ -38,6 +42,7 @@ class GeneralizationTarget:
     sampling: str = "independent"
     duration: float | None = None
     test_indices: object = None
+    row_ids: object = None
 
 
 def target_seed(random_state, source_id, target_id, fold):
@@ -71,6 +76,63 @@ def stratified_target_indices(y, requested, seed):
     ])
     # Keep row order stable for seeded test-NaN imputation and explicit replay.
     return np.sort(selected)
+
+
+def _row_ids(values, size, name):
+    ids = np.asarray(values)
+    if (ids.ndim != 1 or len(ids) != size
+            or not all(isinstance(v, (str, np.str_)) and v for v in ids)
+            or len(set(ids)) != size):
+        raise ValueError(f"{name}: row IDs must be unique nonempty strings matching rows")
+    return ids
+
+
+def aligned_target_indices(source_y, source_row_ids, heldout, target_y,
+                           target_row_ids, seed):
+    """Match all available held-out row identities before random fallback.
+
+    Row IDs describe stimuli/occurrences in independent recordings, not shared
+    real trials or unseen tokens. Reserve every exact match first. For absent
+    rows, draw unused same-class target rows, then unused other-class rows only
+    if necessary. Cap at target size; never replace or reject available exact
+    matches to impose target-population class proportions. Output is sorted in
+    target row order. The caller must preserve IDs through all earlier QC.
+    """
+    source_y, target_y = np.asarray(source_y), np.asarray(target_y)
+    if source_y.ndim != 1 or target_y.ndim != 1 or not len(target_y):
+        raise ValueError("Source/target labels must be nonempty vectors")
+    source_ids = _row_ids(source_row_ids, len(source_y), "source")
+    target_ids = _row_ids(target_row_ids, len(target_y), "target")
+    heldout = _indices(heldout, len(source_y), "source heldout")
+    lookup = {key: i for i, key in enumerate(target_ids)}
+    for i, key in enumerate(source_ids):
+        if key in lookup and source_y[i] != target_y[lookup[key]]:
+            raise ValueError(f"Row identity has conflicting class labels: {key}")
+    selected = [lookup[source_ids[i]] for i in heldout if source_ids[i] in lookup]
+    matched = len(selected)
+    limit = min(len(heldout), len(target_y))
+    available = np.ones(len(target_y), dtype=bool)
+    available[selected] = False
+    rng = np.random.RandomState(seed)
+    absent = [i for i in heldout if source_ids[i] not in lookup]
+    # Random order avoids deterministic class preference when target size caps.
+    same_class = 0
+    for i in rng.permutation(absent):
+        if len(selected) == limit:
+            break
+        pool = np.flatnonzero(available & (target_y == source_y[i]))
+        if len(pool):
+            chosen = int(rng.choice(pool))
+            selected.append(chosen)
+            available[chosen] = False
+            same_class += 1
+    other_class = limit - len(selected)
+    if other_class:
+        selected.extend(rng.choice(np.flatnonzero(available), other_class, replace=False))
+    return np.sort(np.asarray(selected, dtype=np.int64)), {
+        "matched_count": matched, "fallback_same_class_count": same_class,
+        "fallback_other_class_count": other_class,
+    }
 
 
 def _indices(value, size, name):
@@ -154,6 +216,7 @@ def direct_cross_domain_generalized_multi_target_scores(
     window=.2, step=.1, fs=128, train_duration=None,
     cluster_forming_p=.05, cluster_alpha=.05,
     evaluation="generalized", pattern_callback=None,
+    source_row_ids=None,
 ):
     """Decode a mapping of named GeneralizationTarget objects with shared fits.
 
@@ -209,7 +272,7 @@ def direct_cross_domain_generalized_multi_target_scores(
     n_folds = len(splits)
     results, domains, grids = {}, {}, {}
     for name, target in targets.items():
-        if target.sampling not in ("independent", "source-heldout"):
+        if target.sampling not in ("independent", "source-heldout", "row-aligned"):
             raise ValueError(f"{name}: unsupported sampling mode {target.sampling!r}")
         X, y = _domain(target.X, target.y, name)
         if X.shape[1] != X1.shape[1] or not np.isin(y, classes).all():
@@ -232,21 +295,30 @@ def direct_cross_domain_generalized_multi_target_scores(
         grids[name], domains[name] = ends, (X, y)
         if target.test_indices is not None and len(target.test_indices) != n_folds:
             raise ValueError(f"{name}: replay indices must provide every source fold")
-        indices, seeds = [], []
+        indices, seeds, match_audits = [], [], []
         for fold, (_, te) in enumerate(splits):
             seed = target_seed(random_state, source_id, name, fold)
+            match_audit = None
+            if target.sampling == "row-aligned":
+                aligned, match_audit = aligned_target_indices(
+                    y1, source_row_ids, te, y, target.row_ids, seed)
             if target.test_indices is not None:
                 selected = _indices(target.test_indices[fold], len(y), f"{name} fold {fold}")
                 if len(selected) != min(len(te), len(y)):
                     raise ValueError("Replay size must match the capped source held-out size")
                 if target.sampling == "source-heldout" and not np.array_equal(selected, te):
                     raise ValueError("Source-heldout replay must equal source held-out indices")
+                if target.sampling == "row-aligned" and not np.array_equal(selected, aligned):
+                    raise ValueError("Row-aligned replay differs from identity/fallback policy")
             elif target.sampling == "source-heldout":
                 selected = te.copy()
+            elif target.sampling == "row-aligned":
+                selected = aligned
             else:
                 selected = stratified_target_indices(y, len(te), seed)
             indices.append(selected)
             seeds.append(seed)
+            match_audits.append(match_audit)
         actual = np.array([len(idx) for idx in indices])
         requested = np.array([len(te) for _, te in splits])
         results[name] = {
@@ -262,6 +334,9 @@ def direct_cross_domain_generalized_multi_target_scores(
             "inclusion_counts": np.bincount(np.concatenate(indices), minlength=len(y)),
             "sampling": target.sampling, "n_target_trials": len(y),
         }
+        if target.sampling == "row-aligned":
+            for key in match_audits[0]:
+                results[name][key] = np.array([a[key] for a in match_audits], dtype=np.int64)
     timings = dict(source_preparation=0., target_preparation=0., fit=0., score=0., cluster=0.)
     nonconverged = np.zeros((len(train_ends), n_permutations, n_folds), bool)
     permutation_seeds = np.empty((n_folds, n_permutations), dtype=np.int64)
@@ -370,7 +445,9 @@ def direct_cross_domain_generalized_multi_target_scores(
     return {
         "targets": results, "source_splits": splits, "n_source_trials": len(y1),
         "train_time": train_time, "permutation_seeds": permutation_seeds,
-        "perm_nonconverged": nonconverged, "sampling_version": SAMPLING_VERSION,
+        "perm_nonconverged": nonconverged,
+        "sampling_version": (ALIGNED_SAMPLING_VERSION if any(
+            t.sampling == "row-aligned" for t in targets.values()) else SAMPLING_VERSION),
         "fit_counts": {"observed": n_folds * len(train_ends),
                        "permutation": int(nonconverged.size)},
         "timings": timings, "evaluation": evaluation,
