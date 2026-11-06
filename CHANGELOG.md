@@ -1,3 +1,10 @@
+## 2026-11-06 — ROI stats catalog/schema (JIA-227)
+
+Add immutable result inventory, explicit design/statistic identities, source hash
+verification, exact duplicate aliases and a normalized complete-hypothesis table.
+Historical pooled/incomplete runs remain traceable but are excluded by the reader.
+No neural statistics change. See docs/roi_stats_catalog.md; branch feat/jia227-roi-catalog.
+
 ## 2026-11-05 — Prefer matching held-out row identities for cross targets (JIA-268)
 
 - Branch `feat/jia268-sdr1-aligned-resolved`: add opt-in `row-aligned` target
