@@ -198,8 +198,15 @@ def inspect_run(root, *, verify_all=True):
     delivery_rec = fingerprint(delivery_file)
     delivery = read_json(delivery_file)
     rec['delivery'] = delivery_rec
-    if delivery.get('status') != 'INITIAL_IMPLEMENTATION_AND_NUMERICAL_VALIDATION_COMPLETE':
+    if delivery.get('status') not in {
+            'INITIAL_IMPLEMENTATION_AND_NUMERICAL_VALIDATION_COMPLETE',
+            'HEMISPHERE_REGROUPING_AND_NUMERICAL_VALIDATION_COMPLETE',
+            'PARCELLATION_VARIANT_ROI_NUMERICAL_VALIDATION_COMPLETE'}:
         rec['errors'].append('Unaccepted delivery status')
+    required = {'meta/config.json', 'meta/computation.json', 'meta/validation.json'}
+    required.update(f'{m}/meta/roi_bh.csv' for m in cfg.get('methods',['method1','method3']))
+    if not required <= delivery['artifacts'].keys():
+        rec['errors'].append('Required products absent from delivery manifest')
     snapshots = {}
     for rel, expected in delivery['artifacts'].items():
         path = root/rel
@@ -223,7 +230,13 @@ def inspect_run(root, *, verify_all=True):
             rec['errors'].append('Validation/config binding mismatch')
         if val['computation_sha256'] != fingerprint(root/'meta/computation.json')['sha256']:
             rec['errors'].append('Validation/computation binding mismatch')
-        if delivery.get('validation',{}).get('sha256') != fingerprint(root/'meta/validation.json')['sha256']:
+        binding = delivery.get('validation', {})
+        if 'sha256' in binding:
+            matched = binding['sha256'] == fingerprint(root/'meta/validation.json')['sha256']
+        else:
+            # Documented October certificates embedded the complete validation.
+            matched = binding == val
+        if not matched:
             rec['errors'].append('Delivery/validation binding mismatch')
     except (OSError, KeyError, ValueError) as exc:
         rec['errors'].append(str(exc))

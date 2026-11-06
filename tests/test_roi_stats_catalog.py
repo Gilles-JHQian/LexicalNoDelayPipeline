@@ -82,3 +82,15 @@ def test_additive_export_preserves_all_original_bytes(tmp_path):
     export_run(root)
     assert all(fingerprint(p)['sha256']==h for p,h in before.items())
     with pytest.raises(FileExistsError):export_run(root)
+
+
+@pytest.mark.parametrize('status',['HEMISPHERE_REGROUPING_AND_NUMERICAL_VALIDATION_COMPLETE',
+                                  'PARCELLATION_VARIANT_ROI_NUMERICAL_VALIDATION_COMPLETE'])
+def test_embedded_historical_validation(tmp_path,status):
+    root=tmp_path/'run';fixture_run(root)
+    p=root/'meta/delivery.json';d=json.loads(p.read_text())
+    d['status']=status;d['validation']=json.loads((root/'meta/validation.json').read_text())
+    p.write_text(json.dumps(d))
+    assert inspect_run(root)[0]['integrity']=='verified'
+    d['validation']['config_sha256']='wrong';p.write_text(json.dumps(d))
+    assert inspect_run(root)[0]['integrity']=='failed'
