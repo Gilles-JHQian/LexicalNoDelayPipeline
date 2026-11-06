@@ -75,3 +75,13 @@ possible, condition on tested coverage, report unavailable combinations, and do
 not equate differing significance with a significant difference. Fisher/count and
 signed sums have different sensitivity to mixed directions. Never interpret
 count excess as prevalence or omnibus evidence as HGA amplitude effect size.
+
+## Historical metadata conflict found in this audit
+
+UP `jia227-up-car-bipolar-20261029-contract-v2-hemispheres` inherits a top-level
+`anatomy_processing=3mm`, but its bound variant, inputs and anatomy snapshot are
+Gaussian 3.5mm. The adapter uses the specific variant, records both values in
+`metadata_warnings`, and retains the frozen original config unchanged. New
+production export rejects conflicting explicit anatomy fields. October delivery
+certificates embed their validation object; newer ones bind its file SHA. Both
+forms must match the actual validation and declared artifact hashes.

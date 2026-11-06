@@ -1,3 +1,7 @@
+2026-11-06 follow-up: recognize embedded October validation certificates; resolve
+the inherited 3mm/Gaussian metadata conflict with an explicit warning, and reject
+new conflicting publications. Preserve both audit attempts and original results.
+
 ## 2026-11-06 — ROI stats catalog/schema (JIA-227)
 
 Add immutable result inventory, explicit design/statistic identities, source hash

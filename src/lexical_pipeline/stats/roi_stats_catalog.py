@@ -72,7 +72,7 @@ def config_identity(cfg):
     if not dataset:
         raise ValueError('Missing dataset identity')
     variant = cfg.get('anatomy_variant', {})
-    processing = cfg.get('anatomy_processing') or variant.get('processing')
+    processing = variant.get('processing') or cfg.get('anatomy_processing')
     if not processing:
         entities = {re.search(r'_proc-([^_]+)_', r['path']).group(1)
                     for r in cfg.get('anatomy_inputs', [])
@@ -95,7 +95,8 @@ def config_identity(cfg):
     return dict(dataset=dataset, references=cfg['references'], subjects=sorted(cfg['subjects']),
                 cohort_sha256=digest(sorted(cfg['subjects'])), tasks=cfg['tasks'], windows=cfg['windows'],
                 window_endpoints='inclusive_shared_boundary',
-                passive_response_anchor=('offset_plus_0.8s_virtual' if dataset == 'UniquenessPoint' else 'dataset_native'),
+                passive_response_anchor=('offset_plus_0.8s_virtual' if any(
+                    'Passive Response is virtual offset +0.8 s' in x for x in cfg.get('limitations',[])) else 'source_certificate_bound'),
                 canonical_sha256=digest(canonical), source_inputs_sha256=digest(source_inputs),
                 source_manifest_sha256=cfg.get('source_manifest', {}).get('sha256'),
                 source_plan_sha256=cfg.get('source_plan', {}).get('sha256'),
@@ -191,6 +192,11 @@ def inspect_run(root, *, verify_all=True):
                identity=identity, methods=[method_identity(cfg,m) for m in cfg.get('methods',['method1','method3'])],
                runtime=cfg.get('runtime',{}), parent_root=cfg.get('parent_root'),
                limitations=cfg.get('limitations',[]), integrity='incomplete', errors=[], artifacts={})
+    declared = cfg.get('anatomy_processing')
+    actual = cfg.get('anatomy_variant',{}).get('processing')
+    rec['metadata_warnings'] = ([dict(field='anatomy_processing',declared=declared,
+        resolved=actual,evidence='anatomy_variant plus bound anatomy_inputs and snapshot')]
+        if declared and actual and declared != actual else [])
     delivery_file = root/'meta/delivery.json'
     if not delivery_file.exists():
         rec['errors'].append('Missing delivery certificate')
@@ -272,6 +278,9 @@ make accidental publication over an existing run fail visibly.
 """
     root = Path(root)
     cfg = read_json(root/'meta/config.json')
+    if (cfg.get('anatomy_processing') and cfg.get('anatomy_variant',{}).get('processing')
+            and cfg['anatomy_processing'] != cfg['anatomy_variant']['processing']):
+        raise ValueError('Conflicting anatomy identity cannot be published')
     table = normalize_tables(root,cfg)
     path = root/'meta/roi-stats.csv.gz'
     write_table(path,table)
