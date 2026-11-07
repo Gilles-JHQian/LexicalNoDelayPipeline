@@ -15,3 +15,8 @@ Temporary verified copies are removed only after the published tree and old alia
 match. Receipts and data stay in the owning result workspace, never Git.
 
 Validation: `python -m pytest tests/test_result_archive.py -q`.
+
+NFS cleanup recovery: after the destination and alias are fully verified, a partially
+removed temporary copy may be resumed only when every remaining file/link matches the
+original inventory. Unexpected files are preserved and abort cleanup. ENOTEMPTY/ENOENT
+cleanup failures retry up to five times; receipts retain the publication state.

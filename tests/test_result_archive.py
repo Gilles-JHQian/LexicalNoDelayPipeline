@@ -46,3 +46,31 @@ def test_open_file_and_external_relative_symlink_are_rejected(tmp_path):
     (tmp_path/'external').write_text('external');(source/'link').symlink_to('../external')
     with pytest.raises(ValueError,match='relative link'):archive_tree(source,dest,receipt,allowed_root=tmp_path)
     assert not dest.exists()
+
+
+def test_partial_nfs_cleanup_resumes_without_losing_archive(tmp_path):
+    import errno
+    source,dest,receipt=paths(tmp_path);expected=snapshot(source)
+    remove=shutil.rmtree;attempts=[]
+    def delayed(path):
+        attempts.append(path)
+        if len(attempts)==1:
+            (path/'array.bin').unlink()
+            raise OSError(errno.ENOTEMPTY, 'Delayed NFS directory update')
+        return remove(path)
+    with patch('lexical_pipeline.result_archive.shutil.rmtree',side_effect=delayed):
+        assert archive_tree(source,dest,receipt,allowed_root=tmp_path)['status']=='PASS'
+    assert len(attempts)==2 and snapshot(dest)==expected and source.is_symlink()
+
+
+def test_changed_cleanup_copy_is_preserved(tmp_path):
+    import errno
+    source,dest,receipt=paths(tmp_path)
+    def changed(path):
+        (path/'unexpected').write_text('preserve me')
+        raise OSError(errno.ENOTEMPTY, 'Concurrent unexpected write')
+    with patch('lexical_pipeline.result_archive.shutil.rmtree',side_effect=changed):
+        with pytest.raises(RuntimeError,match='Changed temporary'):
+            archive_tree(source,dest,receipt,allowed_root=tmp_path)
+    assert (dest.with_name(dest.name+'.verified-copy')/'unexpected').read_text()=='preserve me'
+    assert snapshot(source)==snapshot(dest)
