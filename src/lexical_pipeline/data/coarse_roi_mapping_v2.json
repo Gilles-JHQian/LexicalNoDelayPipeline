@@ -1,0 +1,204 @@
+{
+  "schema": "jia227-coarse-roi-mapping-v2",
+  "status": "USER_REQUESTED_MAPPING_NOT_APPLIED_TO_STATISTICS",
+  "issue": "JIA-227",
+  "date": "2026-11-03",
+  "basis": "Existing corrected a2009s gross labels; disjoint anatomical unions, independent of effects or significance",
+  "hemispheres": "Keep L/R separate in downstream statistics",
+  "boundary_rois": [
+    "Sylvian"
+  ],
+  "groups": [
+    {
+      "id": "superior_temporal",
+      "title": "Superior temporal",
+      "abbr": "ST",
+      "color": "#3B83B5",
+      "view": "lateral",
+      "rois": [
+        "STG",
+        "STS"
+      ],
+      "rationale": "User revision: retain STG and STS; move the existing gross HG label into its own group."
+    },
+    {
+      "id": "heschl",
+      "title": "Heschl / transverse temporal",
+      "abbr": "HG",
+      "color": "#63B5D1",
+      "view": "lateral",
+      "rois": [
+        "HG"
+      ],
+      "rationale": "Standalone existing gross HG label, including transverse temporal gyrus and sulcus; no longer merged with ST."
+    },
+    {
+      "id": "ventral_temporal",
+      "title": "Ventral temporal",
+      "abbr": "VT",
+      "color": "#C58B32",
+      "view": "ventral",
+      "rois": [
+        "ITG",
+        "ITS",
+        "MTG",
+        "FuG",
+        "FuGs",
+        "CollatAnt",
+        "TP"
+      ],
+      "rationale": "Retained broad legacy temporal pool after removing PhG and Hipp. MTG, CollatAnt and TP remain here; this operational group is not a pure ventral visual cortex or cytoarchitectonic mask."
+    },
+    {
+      "id": "medial_temporal",
+      "title": "Medial temporal",
+      "abbr": "MTL",
+      "color": "#D7AF79",
+      "view": "ventral",
+      "rois": [
+        "PhG",
+        "Hipp"
+      ],
+      "rationale": "Split PhG and Hipp from the former VT/MTL pool. Operational label-level MTL, not a complete functional/cytoarchitectonic MTL definition. Amyg remains standalone under the previous policy; Hipp has no cortical surface parcel."
+    },
+    {
+      "id": "prefrontal",
+      "title": "Prefrontal",
+      "abbr": "PF",
+      "color": "#B96376",
+      "view": "lateral",
+      "rois": [
+        "MFG",
+        "IFG",
+        "OFC",
+        "IFGs",
+        "OFCs",
+        "MFGs",
+        "SFG",
+        "SFGs",
+        "Frontomargin",
+        "TransvFrontopol",
+        "GRect"
+      ],
+      "rationale": "Complete the broad frontal association pool with superior/frontopolar/rectus cortex. Gross SFG cannot separate caudal premotor/SMA from anterior PFC, so this is an anatomical proxy, not a selective functional PFC mask."
+    },
+    {
+      "id": "sensorimotor",
+      "title": "Central sensorimotor",
+      "abbr": "SM",
+      "color": "#DB6638",
+      "view": "dorsal",
+      "rois": [
+        "PrG",
+        "Central",
+        "PoG",
+        "Paracentral",
+        "Subcentral"
+      ],
+      "rationale": "Peri-central pre/postcentral gyri and sulci, including medial and ventral continuations; does not include all functionally defined premotor cortex."
+    },
+    {
+      "id": "inferior_parietal",
+      "title": "Inferior parietal",
+      "abbr": "IP",
+      "color": "#58A879",
+      "view": "lateral",
+      "rois": [
+        "AG",
+        "SMG",
+        "IPL"
+      ],
+      "rationale": "Angular and supramarginal gyri plus the intervening Jensen sulcus."
+    },
+    {
+      "id": "superior_parietal",
+      "title": "Superior parietal / precuneus",
+      "abbr": "SP",
+      "color": "#008F91",
+      "view": "medial",
+      "rois": [
+        "SPL",
+        "PCun",
+        "PCuns"
+      ],
+      "rationale": "Superior parietal and medial parietal cortex including intraparietal, subparietal and parieto-occipital boundary sulci under the existing gross mapping."
+    },
+    {
+      "id": "occipital",
+      "title": "Occipital",
+      "abbr": "OC",
+      "color": "#8272B2",
+      "view": "medial",
+      "rois": [
+        "sOccG",
+        "mOccG",
+        "iOccGs",
+        "Cun",
+        "OPC",
+        "OccS",
+        "Calcarine",
+        "LinG",
+        "LinGs",
+        "CollatPost"
+      ],
+      "rationale": "Lateral, medial and ventral occipital cortex; lingual cortex belongs here, fusiform cortex remains with the legacy temporal pool."
+    },
+    {
+      "id": "insula",
+      "title": "Insula",
+      "abbr": "IN",
+      "color": "#B3A52C",
+      "view": "lateral",
+      "rois": [
+        "INS"
+      ],
+      "rationale": "Short and long insular gyri and circular insular sulci. Sylvian boundary labels are not treated as insula."
+    },
+    {
+      "id": "cingulate",
+      "title": "Cingulate / subcallosal",
+      "abbr": "CG",
+      "color": "#986743",
+      "view": "medial",
+      "rois": [
+        "CG",
+        "CGs",
+        "GSubcallosal"
+      ],
+      "rationale": "Anterior/mid/posterior cingulate and related sulci plus subcallosal cortex; preserves a coarse anatomical scale rather than functional subdivisions."
+    }
+  ],
+  "exclusion_policy": "Sylvian is a descriptive boundary category, outside the 11 primary groups. Standalone structures retain their individual ROI labels, without pooling as Other. Excluded tissue/CSF/uncertain labels map to null and remain documented. Missing or new input labels must fail validation rather than silently disappear. Preserve the original hemi column, including unknown laterality; do not infer a hemisphere from the coarse label.",
+  "future_statistics": "This saves a grouping only. For future JIA-227 coarse inference, regroup eligible electrode-level observed and synchronized permutation inputs, retain the selected direct-Fisher or subject-equal estimand, recompute the coarse null/p and BH within the established family, keep L/R separate, and assess >=5 subjects and >=10 pairs after merging. Do not average fine-ROI p/q values.",
+  "sources": [
+    "https://surfer.nmr.mgh.harvard.edu/fswiki/CorticalParcellation",
+    "https://pmc.ncbi.nlm.nih.gov/articles/PMC2937159/"
+  ],
+  "source_mapping_version": "a2009s-gross-v2",
+  "previous_proposal": "coarse_anatomy_proposal.json",
+  "standalone_rois": [
+    "Amyg",
+    "Thal",
+    "Put",
+    "Caud",
+    "Pallidum",
+    "VDC",
+    "Cb",
+    "BrainStem"
+  ],
+  "excluded_rois": [
+    "WM",
+    "CC",
+    "Unknown",
+    "Intersection",
+    "LatV",
+    "InfLatV",
+    "CP"
+  ],
+  "white_matter_policy": "Use the already certified gauss3p5mmwm50 labels: white matter >0.50 means WM; otherwise WM is excluded from assignment ranking. This lookup does not rerun or modify electrode parcellation.",
+  "changes_from_v1": {
+    "HG": "ST -> HG",
+    "PhG": "VT -> MTL",
+    "Hipp": "VT -> MTL"
+  }
+}

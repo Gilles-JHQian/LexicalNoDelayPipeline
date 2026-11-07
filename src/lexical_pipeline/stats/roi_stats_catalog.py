@@ -92,7 +92,7 @@ def config_identity(cfg):
     source_inputs = sorted({(r.get('subject'), r.get('reference'), r.get('condition', r.get('task')),
                              r.get('phase'), r['sha256']) for r in cfg.get('source_inputs', [])
                             if r.get('reference') in cfg['references']})
-    return dict(dataset=dataset, references=cfg['references'], subjects=sorted(cfg['subjects']),
+    identity = dict(dataset=dataset, references=cfg['references'], subjects=sorted(cfg['subjects']),
                 cohort_sha256=digest(sorted(cfg['subjects'])), tasks=cfg['tasks'], windows=cfg['windows'],
                 window_endpoints='inclusive_shared_boundary',
                 passive_response_anchor=('offset_plus_0.8s_virtual' if any(
@@ -119,6 +119,11 @@ def config_identity(cfg):
                 excluded_rois=sorted(cfg['excluded_rois']), bh_family=cfg['bh_family'],
                 bh_hemisphere_scope='joint_L_R' if cfg.get('hemisphere_mode')=='separate' else 'pooled',
                 scientific_status=cfg['scientific_status'])
+    if cfg.get('roi_grouping'):
+        group=cfg['roi_grouping']
+        identity.update(roi_grouping=group['name'],roi_grouping_sha256=group['spec']['sha256'],
+                        roi_grouping_definition_sha256=digest(group['lookup']))
+    return identity
 
 
 def method_identity(cfg, method):
@@ -163,6 +168,8 @@ def normalize_tables(root, cfg):
         for k in ['dataset','parcellation','white_matter_policy','hemisphere_mode','activation_profile',
                   'activation_scope','n_assignments','cohort_sha256','scientific_status']:
             table[k] = identity[k]
+        table['roi_grouping'] = identity.get('roi_grouping','gross')
+        table['roi_grouping_sha256'] = identity.get('roi_grouping_sha256','')
         table['row_schema'] = ROW_SCHEMA
         table['source_root'] = str(root.resolve())
         table['run_id'] = root.name
@@ -306,6 +313,10 @@ def load_catalog_table(catalog, *, eligible_only=True):
     table = pd.read_csv(path,keep_default_na=False,na_values=[''])
     if eligible_only:
         table = table[table.comparison_eligible & ~table.duplicate_variant]
+    if 'roi_grouping' not in table: table['roi_grouping']='gross'
+    else: table['roi_grouping']=table.roi_grouping.fillna('gross')
+    if 'roi_grouping_sha256' not in table: table['roi_grouping_sha256']=''
+    else: table['roi_grouping_sha256']=table.roi_grouping_sha256.fillna('')
     return table
 
 
