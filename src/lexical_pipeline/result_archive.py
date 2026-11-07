@@ -5,6 +5,8 @@ Dataset callers must apply lexical_pipeline.storage before invoking this helper.
 Never discovers candidates or touches raw data on its own.
 """
 from __future__ import annotations
+import errno
+import time
 import hashlib
 import json
 import os
@@ -126,9 +128,22 @@ when their full content still matches the recorded source inventory.
     if source.resolve() != destination.resolve():
         raise ValueError('Source alias points elsewhere')
     verify_tree(source, expected)
-    if copy.exists():
-        verify_tree(copy, expected)
-        shutil.rmtree(copy)
+    # A previous NFS cleanup can have removed only part of this redundant copy.
+    # The published destination and source alias have just been fully verified.
+    for attempt in range(5):
+        if not copy.exists():
+            break
+        remaining = snapshot(copy)
+        if any(expected.get(name) != item for name, item in remaining.items()):
+            raise RuntimeError(f'Changed temporary archive copy: {copy}')
+        require_idle(copy)
+        try:
+            shutil.rmtree(copy)
+            break
+        except OSError as exc:
+            if exc.errno not in {errno.ENOTEMPTY, errno.ENOENT} or attempt == 4:
+                raise
+            time.sleep(.2 * (attempt + 1))
     save('PASS')
     return dict(source=str(source), destination=str(destination), receipt=str(receipt), status='PASS',
                 files=len(expected), bytes=sum(r.get('size', 0) for r in expected.values()))
