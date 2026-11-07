@@ -1,3 +1,11 @@
+## 2026-11-07 — Verified result archives (JIA-227)
+
+Add result_archive.archive_tree for explicitly selected result directories: verify
+an independent copy and unchanged source hashes, refuse open files/overwrites,
+rename the original tree, preserve a compatibility alias, and record a resumable
+receipt. Dataset drivers apply the existing storage guard before calling it.
+No statistical implementation or frozen provenance is changed.
+
 2026-11-06 follow-up: recognize embedded October validation certificates; resolve
 the inherited 3mm/Gaussian metadata conflict with an explicit warning, and reject
 new conflicting publications. Preserve both audit attempts and original results.

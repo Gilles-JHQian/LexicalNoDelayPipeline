@@ -1,3 +1,11 @@
+## 2026-11-07 — Verified result archives (JIA-227)
+
+Add result_archive.archive_tree for explicitly selected result directories: verify
+an independent copy and unchanged source hashes, refuse open files/overwrites,
+rename the original tree, preserve a compatibility alias, and record a resumable
+receipt. Dataset drivers apply the existing storage guard before calling it.
+No statistical implementation or frozen provenance is changed.
+
 ## 2026-11-06 — ROI stats catalog/schema (JIA-227)
 
 Add immutable result inventory, explicit design/statistic identities, source hash
