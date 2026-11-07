@@ -1,3 +1,9 @@
+## 2026-11-07 — Optional coarse ROI unions (JIA-227)
+
+Add validated, disjoint label grouping and an additive catalog grouping axis.
+Fine membership, WM admission and legacy analysis IDs remain unchanged.
+Branch feat/jia227-coarse-roi; see docs/roi_grouping.md.
+
 ## 2026-11-07 — Verified result archives (JIA-227)
 
 Add result_archive.archive_tree for explicitly selected result directories: verify
