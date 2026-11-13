@@ -1,3 +1,11 @@
+## 2026-11-12 — Event-warped HGA sources and reader (JIA-286)
+
+Add reusable strict native-event binding, supported long HGA source adapter,
+monotonic piecewise mappings, anti-alias reverse resampling, immutable HDF5
+artifacts, explicit phase-coordinate reader and independent validator.
+Reuse existing HGA/long epoch/baseline kernels; legacy producers unchanged.
+See docs/timewarp.md; branch feat/jia-286-event-timewarp.
+
 ## 2026-11-07 — Optional coarse ROI unions (JIA-227)
 
 Add validated, disjoint label grouping and an additive catalog grouping axis.
