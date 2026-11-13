@@ -27,6 +27,9 @@ def validate_warp_pair(source_path, warp_path):
         t,u=s['source_times'][:],h['coordinate'][:]
         knots,target=h['source_knots'][:],h['target_knots'][:]
         inverse=h['inverse_source_times'][:]; valid=h['mapping_valid'][:]
+        np.testing.assert_allclose(h['inverse_stimulus_seconds'][:],
+            inverse-st.stimulus_in_epoch_seconds.to_numpy(float)[:,None],
+            atol=1e-10,rtol=0,equal_nan=True)
         assert h['zscore'].shape==(len(tt),len(names),len(u))
         assert np.all(np.diff(u)>0) and np.allclose(np.diff(u),1/meta['intervals_per_phase'])
         assert not np.isfinite(inverse[~valid]).any()

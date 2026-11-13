@@ -8,7 +8,7 @@ Use `preprocess/build_warp_zscore.py`; reusable computation lives in the kernel.
 
 - Bipolar, 70–200 Hz continuous HGA via the existing per-run loader; cut at
   512 Hz and polyphase-resample to 128 Hz using the existing long-epoch helper.
-- Extended source: stimulus-relative nominal `[-2,4.5] s`, 833 samples. This is
+- Extended source: stimulus-relative nominal `[-2,5.0] s`, 897 samples. This is
   a new masked source variant, not a change to historical 609-sample products.
   Record the epoch-zero rounding relative to the original native stimulus onset.
 - Mask BAD/EDGE/run boundaries and subsequent Cue, including a conservative
@@ -80,3 +80,5 @@ and creates a new `BIDS/derivatives/epoch(bipolar)(warp)/phase128-v1` collection
 without replacing any existing result. Products and logs remain dataset-local.
 Source/warp links use product-relative paths so copied collections stay coherent.
 Historical products and their provenance remain untouched.
+
+Final source window adds 0.5 s beyond the first pilot to cover the anti-alias FIR support after the longest observed response plus the requested post-response flank. Native candidate response times and explicit pairing-failure reasons are retained; inverse_stimulus_seconds is independent of the rounded epoch origin.

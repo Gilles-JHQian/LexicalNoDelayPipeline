@@ -1,3 +1,11 @@
+## 2026-11-12 — Source filter margin and pairing provenance (JIA-286)
+
+Extend only the new source variant to [-2,5.0] (897 samples), retaining full
+post-response FIR support for the longest valid observed trial. Preserve raw
+candidate response times and exact pairing-failure reasons, reject reused cue
+identity, and expose inverse coordinates relative to the native stimulus onset.
+Pilot runtime snapshots remain unchanged. See docs/timewarp.md.
+
 ## 2026-11-12 — Event-warped HGA sources and reader (JIA-286)
 
 Add reusable strict native-event binding, supported long HGA source adapter,

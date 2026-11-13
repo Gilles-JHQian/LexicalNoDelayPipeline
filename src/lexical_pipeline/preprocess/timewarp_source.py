@@ -30,12 +30,15 @@ def native_trial_table(events, *, sfreq, subject, run_id, source_file, up_offset
         if sr.trial_type.split("/")[1:4] != identity: raise ValueError("Core parser identity differs")
         matches = resp[np.rint(resp.onset*sfreq) == row.resp_samp] if np.isfinite(row.resp_samp) else resp.iloc[:0]
         pair = len(matches) == 1 and matches.iloc[0].trial_type.split("/")[1:4] == identity
+        pair_reason = "" if pair else ("missing_response" if len(matches)==0 else "ambiguous_response" if len(matches)>1 else "response_identity_mismatch")
+        candidate = float(matches.iloc[0].onset) if len(matches)==1 else np.nan
         cm = cues[np.rint(cues.onset*sfreq) == row.cue_samp] if pd.notna(row.cue_samp) else cues.iloc[:0]
         cue_ok = len(cm) == 1 and cm.iloc[0].trial_type.split("/")[1:4] == identity
         next_cues = cues[cues.onset > sr.onset]
         nxt = float(next_cues.iloc[0].onset) if len(next_cues) else np.nan
         # Responses cannot belong to a later trial even if its token repeats.
-        if pair and np.isfinite(nxt) and float(matches.iloc[0].onset) >= nxt: pair = False
+        if pair and np.isfinite(nxt) and float(matches.iloc[0].onset) >= nxt:
+            pair = False; pair_reason = "response_after_next_cue"
         response = float(matches.iloc[0].onset) if pair else np.nan
         accuracy = "/".join(matches.iloc[0].trial_type.split("/")[4:]) if pair else row.accuracy
         rec = dict(subject=subject, run_id=run_id, trial_id=f"{subject}:{run_id}:stim-{j:04d}",
@@ -43,7 +46,9 @@ def native_trial_table(events, *, sfreq, subject, run_id, source_file, up_offset
             condition=row.condition, lexicality=row.lexicality, token=row.token,
             stimulus_description=sr.trial_type, accuracy_stimulus=row.accuracy,
             accuracy_response=accuracy, accuracy_cue="/".join(cm.iloc[0].trial_type.split("/")[4:]) if cue_ok else "",
-            response_pair_valid=bool(pair), cue_pair_valid=bool(cue_ok),
+            response_pair_valid=bool(pair), response_pair_reason=pair_reason,
+            candidate_response_onset_seconds=candidate, candidate_response_description=str(matches.iloc[0].trial_type) if len(matches)==1 else "",
+            cue_pair_valid=bool(cue_ok),
             response_valid=bool(response_valid(accuracy)) if pair else False,
             native_sfreq=float(sfreq), stimulus_onset_seconds=float(sr.onset),
             cue_onset_seconds=float(cm.iloc[0].onset) if cue_ok else np.nan,
@@ -54,7 +59,11 @@ def native_trial_table(events, *, sfreq, subject, run_id, source_file, up_offset
             gap_seconds=response-float(sr.onset+sr.duration), next_cue_seconds=nxt,
             up_seconds=(up_offsets or {}).get(row.token, np.nan))
         records.append(rec)
-    return pd.DataFrame(records)
+    result = pd.DataFrame(records)
+    if len(result):
+        duplicated_cues = result.cue_onset_seconds.duplicated(keep=False) & result.cue_onset_seconds.notna()
+        result.loc[duplicated_cues,"cue_pair_valid"] = False
+    return result
 
 
 def bind_native_trials(raw_hg, *, subject, up_offsets=None):
@@ -107,7 +116,7 @@ def supported_sample_mask(raw, origins, times, *, next_cues=None, halo_seconds=0
     return valid
 
 
-def build_supported_long_source(raw_hg, trials, condition, *, fs=128, window=(-2.,4.5), outlier_window=(-1.,1.4921875)):
+def build_supported_long_source(raw_hg, trials, condition, *, fs=128, window=(-2.,5.), outlier_window=(-1.,1.4921875)):
     """Build a fresh, all-stimulus long product with explicit partial support.
 
     The conventional all-or-nothing BAD rejection is disabled only here, then
