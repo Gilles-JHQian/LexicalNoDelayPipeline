@@ -97,7 +97,7 @@ def make_source():
 
 def test_supported_source_baseline_and_full_identity():
     s=make_source()
-    assert s['zscore'].shape==(4,2,833)
+    assert s['zscore'].shape==(4,2,897)
     assert s['baseline_keep'].tolist()==[True,False,True,True]
     b=s['baseline_power'][s['baseline_keep']]
     mu=b.mean(axis=(0,2)); sd=b.std(axis=(0,2),ddof=1)
@@ -142,3 +142,21 @@ def test_independent_validator(tmp_path):
     write_artifact(wp,a,t,m,bids_root=root,schema=SCHEMA_VERSION)
     report=validate_warp_pair(sp,wp)
     assert report['status']=='PASS_BUILD_VALIDATION' and report['replayed_trial_channels']>0
+
+
+def test_extra_source_margin_retains_long_response_flank():
+    # Longest behaviorally valid response in the audit is about 3.96 s.
+    u=np.arange(-1,2.501,1/128);k=[[-1,0,.8,3.96,4.46]]
+    m=build_piecewise_time_map(k,[-1,0,1,2,2.5],u)
+    short=np.arange(-2,4.501,1/128);long=np.arange(-2,5.001,1/128)
+    assert not warp_trial_array(np.ones((1,1,len(short))),short,m)['finite_mask'][0,0,-1]
+    assert warp_trial_array(np.ones((1,1,len(long))),long,m)['finite_mask'].all()
+
+
+def test_late_response_keeps_original_candidate_and_explicit_reason():
+    e=event_frame();e.loc[2,'onset']=11.1
+    tt=native_trial_table(e,sfreq=2048,subject='S',run_id='r',source_file='x')
+    assert not tt.response_pair_valid.iloc[0]
+    assert tt.response_pair_reason.iloc[0]=='response_after_next_cue'
+    assert tt.candidate_response_onset_seconds.iloc[0]==11.1
+    assert np.isnan(tt.response_rt_seconds.iloc[0])

@@ -102,7 +102,8 @@ def build_warp_product(source, *, passive=False, intervals=128, pre_seconds=1., 
         table[f"event_{name}_output_sample"] = (mapped-grid[0])*intervals
         table[f"event_{name}_coordinate_status"] = np.where(~mapping["mapping_valid"],"invalid_mapping",np.where(~np.isfinite(values),"missing_event",np.where(np.isfinite(mapped),"mapped","outside_mapping_domain")))
     arrays = dict(**mapping, **resampled, channel_names=source["channel_names"],
-        source_times=source["source_times"], source_trial_ids=table.trial_id.tolist())
+        source_times=source["source_times"], source_trial_ids=table.trial_id.tolist(),
+        inverse_stimulus_seconds=mapping["inverse_source_times"]-s[:,None])
     meta = dict(method=METHOD_VERSION, coordinate_unit="event_phase", coordinate_id="stim-offset-v1" if passive else "stim-offset-response-v1",
         anchor_names=["stimulus","offset"] if passive else ["stimulus","offset","response"],
         anchor_coordinates=[0.,1.] if passive else [0.,1.,2.],
