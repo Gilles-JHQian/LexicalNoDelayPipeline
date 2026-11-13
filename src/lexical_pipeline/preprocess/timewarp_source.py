@@ -116,6 +116,43 @@ def supported_sample_mask(raw, origins, times, *, next_cues=None, halo_seconds=0
     return valid
 
 
+def _recover_recording_edges(raw, task, table, kept, reasons, fs, window):
+    """Reuse the existing cutter on available grid-aligned recording spans.
+
+    Only NaN storage extends the fixed output shape. A 0.1 s halo masks the
+    shortened cut's polyphase edges; no reflected/padded samples become signal.
+    """
+    import mne
+    if kept.all(): return task,kept,kept.copy(),list(reasons),np.zeros(len(table),bool),None
+    full = expand_to_full_trials(task.get_data(copy=False), kept)
+    available = np.broadcast_to(kept[:,None], (len(table),len(task.times))).copy()
+    partial = np.zeros(len(table),bool)
+    final_kept = kept.copy(); final_reasons = list(reasons)
+    raw_fs = float(raw.info['sfreq']); pad = (round(raw_fs/fs)-1)/raw_fs
+    expected = np.rint(table.hg_stimulus_seconds.to_numpy()*raw_fs).astype(int)
+    for i in np.flatnonzero(~kept):
+        if not set(reasons[i].split('|')) <= {'TOO_SHORT','NO_DATA'}: continue
+        origin = float(table.epoch_origin_seconds.iloc[i])
+        lo = max(window[0], np.ceil((-origin)*fs)/fs)
+        hi = min(window[1], np.floor((raw.times[-1]-origin-pad)*fs)/fs)
+        if hi-lo < 2/fs: continue
+        piece = cut_epochs_at_rate(raw,[table.stimulus_description.iloc[i]],(lo,hi),
+                                   fs_out=fs,reject_by_annotation=False)
+        matches = np.flatnonzero(piece.events[:,0]==expected[i])
+        if len(matches)!=1: raise ValueError('Partial source lost exact stimulus identity')
+        ix = np.rint((piece.times-window[0])*fs).astype(int)
+        np.testing.assert_allclose(task.times[ix],piece.times,atol=1e-12,rtol=0)
+        full[i][:,ix] = piece.get_data(copy=False)[matches[0]]
+        available[i,ix] = (piece.times>=lo+.1)&(piece.times<=hi-.1)
+        partial[i]=True;final_kept[i]=True;final_reasons[i]=''
+    if not partial.any(): return task,kept,final_kept,final_reasons,partial,None
+    events = np.column_stack([expected,np.zeros(len(table),int),
+                              [task.event_id[d] for d in table.stimulus_description]])
+    expanded=mne.EpochsArray(full,task.info.copy(),events=events,event_id=task.event_id,
+                            tmin=window[0],baseline=None,on_missing='ignore',verbose=False)
+    return expanded,np.ones(len(table),bool),final_kept,final_reasons,partial,available
+
+
 def build_supported_long_source(raw_hg, trials, condition, *, fs=128, window=(-2.,5.), outlier_window=(-1.,1.4921875)):
     """Build a fresh, all-stimulus long product with explicit partial support.
 
@@ -130,9 +167,13 @@ def build_supported_long_source(raw_hg, trials, condition, *, fs=128, window=(-2
     kept, reasons = condition_drop_table(task, n_expected=len(table))
     expected = np.rint(table.hg_stimulus_seconds.to_numpy()*raw_hg.info["sfreq"]).astype(int)[kept]
     if not np.array_equal(task.events[:,0], expected): raise ValueError("Epoch rows do not match stimulus identities")
-    task.metadata = pd.DataFrame(dict(resp_annotation=table.accuracy_stimulus[kept].tolist(), trial_id=table.trial_id[kept].tolist()))
-    support = supported_sample_mask(raw_hg, table.epoch_origin_seconds[kept], task.times,
-        next_cues=table.hg_next_cue_seconds[kept], halo_seconds=.1)
+    initial_reasons = list(reasons)
+    task, working_rows, kept, reasons, partial, available = _recover_recording_edges(
+        raw_hg,task,table,kept,reasons,fs,window)
+    task.metadata = pd.DataFrame(dict(resp_annotation=table.accuracy_stimulus[working_rows].tolist(), trial_id=table.trial_id[working_rows].tolist()))
+    support = supported_sample_mask(raw_hg, table.epoch_origin_seconds[working_rows], task.times,
+        next_cues=table.hg_next_cue_seconds[working_rows], halo_seconds=.1)
+    if available is not None: support &= available
     task._data = np.where(support[:,None,:], task.get_data(copy=False), np.nan)
     # Keep only independently paired cues, never orphan/mismatched cues.
     cue_desc = [a["description"] for a in raw_hg.annotations if str(a["description"]).startswith(f"Cue/{condition}/")]
@@ -152,13 +193,15 @@ def build_supported_long_source(raw_hg, trials, condition, *, fs=128, window=(-2
     z._data[union] = np.nan
     table["source_epoch_kept"] = kept
     table["source_drop_reason"] = reasons
+    table["source_initial_drop_reason"] = initial_reasons
+    table["source_epoch_partial"] = partial
     basekeep = clean_baseline_mask(baseline.metadata.resp_annotation)
-    return dict(zscore=expand_to_full_trials(z.get_data(copy=False),kept),
-        power=expand_to_full_trials(task.get_data(copy=False),kept), source_times=task.times,
-        source_support=expand_to_full_trials(support,kept,fill=False).astype(bool),
-        outlier_cells=expand_to_full_trials(union,kept,fill=False).astype(bool),
-        outlier_canonical=expand_to_full_trials(mc,kept,fill=False).astype(bool),
-        outlier_full=expand_to_full_trials(mf,kept,fill=False).astype(bool),
+    return dict(zscore=expand_to_full_trials(z.get_data(copy=False),working_rows),
+        power=expand_to_full_trials(task.get_data(copy=False),working_rows), source_times=task.times,
+        source_support=expand_to_full_trials(support,working_rows,fill=False).astype(bool),
+        outlier_cells=expand_to_full_trials(union,working_rows,fill=False).astype(bool),
+        outlier_canonical=expand_to_full_trials(mc,working_rows,fill=False).astype(bool),
+        outlier_full=expand_to_full_trials(mf,working_rows,fill=False).astype(bool),
         trials=table, channel_names=z.ch_names,
         baseline_power=baseline.get_data(copy=False), baseline_times=baseline.times,
         baseline_trial_ids=baseline.metadata.trial_id.tolist(), baseline_keep=basekeep,

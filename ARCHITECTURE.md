@@ -1367,3 +1367,5 @@ publishes `retained-completed.jsonl` plus `RETAINED.json` with status
 Restore accepts this inventory only after the existing full SHA-256 audit;
 selected or retired inventories restore to a fresh destination and cannot
 replace an original dataset root. The monthly copier does not delete history.
+
+Recording-edge recovery (JIA-286): a fixed long window extending beyond recording bounds no longer discards an otherwise supported trial. Reuse the production cutter on its available grid-aligned span, retain only full polyphase support, pad storage with NaN, and preserve initial drop reasons plus source_epoch_partial. D0137 Repeat exposed this case during full-cohort coverage validation.

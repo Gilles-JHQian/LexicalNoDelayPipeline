@@ -80,10 +80,11 @@ def test_pairing_never_uses_wrong_response():
     assert tt.trial_id.is_unique
 
 
-def make_source():
+def make_source(seconds=36, slow_drift=False):
     import mne
-    fs=512;t=np.arange(36*fs)/fs
+    fs=512;t=np.arange(int(seconds*fs))/fs
     x=np.stack([2+.1*np.sin(2*np.pi*3*t)+.03*np.cos(2*np.pi*17*t),3+.2*np.cos(2*np.pi*5*t)])
+    if slow_drift: x += .15*np.sin(.3*t)[None,:]
     raw=mne.io.RawArray(x,mne.create_info(['a','b'],fs,'seeg'),verbose=False)
     e=event_frame();raw.set_annotations(mne.Annotations(e.onset,e.duration,e.trial_type))
     tt=native_trial_table(e,sfreq=fs,subject='S',run_id='r',source_file='x')
@@ -160,3 +161,16 @@ def test_late_response_keeps_original_candidate_and_explicit_reason():
     assert tt.response_pair_reason.iloc[0]=='response_after_next_cue'
     assert tt.candidate_response_onset_seconds.iloc[0]==11.1
     assert np.isnan(tt.response_rt_seconds.iloc[0])
+
+
+def test_recording_edge_recovers_available_core_without_extrapolation():
+    full=make_source(slow_drift=True);edge=make_source(seconds=32.5,slow_drift=True)
+    assert edge['trials'].source_epoch_kept.all()
+    assert edge['trials'].source_epoch_partial.tolist()==[False,False,False,True]
+    assert edge['trials'].source_initial_drop_reason.iloc[-1]=='TOO_SHORT'
+    t=edge['source_times'];core=(t>=-1)&(t<=2)
+    np.testing.assert_allclose(edge['power'][-1,:,core],full['power'][-1,:,core],atol=1e-12)
+    assert np.isnan(edge['power'][-1,:,t>=3.5]).all()
+    a,tt,m=build_warp_product(edge)
+    assert a['core_complete_channel'][-1].all()
+    assert np.isfinite(a['zscore'][-1]).all()
