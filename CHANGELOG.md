@@ -1,3 +1,7 @@
+## 2026-11-12 — Partial source support at recording edges
+
+Recording-edge recovery (JIA-286): a fixed long window extending beyond recording bounds no longer discards an otherwise supported trial. Reuse the production cutter on its available grid-aligned span, retain only full polyphase support, pad storage with NaN, and preserve initial drop reasons plus source_epoch_partial. D0137 Repeat exposed this case during full-cohort coverage validation.
+
 ## 2026-11-12 — Source filter margin and pairing provenance (JIA-286)
 
 Extend only the new source variant to [-2,5.0] (897 samples), retaining full

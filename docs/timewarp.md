@@ -82,3 +82,5 @@ Source/warp links use product-relative paths so copied collections stay coherent
 Historical products and their provenance remain untouched.
 
 Final source window adds 0.5 s beyond the first pilot to cover the anti-alias FIR support after the longest observed response plus the requested post-response flank. Native candidate response times and explicit pairing-failure reasons are retained; inverse_stimulus_seconds is independent of the rounded epoch origin.
+
+Recording-edge recovery (JIA-286): a fixed long window extending beyond recording bounds no longer discards an otherwise supported trial. Reuse the production cutter on its available grid-aligned span, retain only full polyphase support, pad storage with NaN, and preserve initial drop reasons plus source_epoch_partial. D0137 Repeat exposed this case during full-cohort coverage validation.
